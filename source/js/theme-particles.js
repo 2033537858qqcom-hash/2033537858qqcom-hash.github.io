@@ -939,7 +939,7 @@
         // True 3D Ray-Traced Spherical Lunar Disc (genuine maria + craters + smooth 3D phase terminator — ZERO fake double-circle!)
         float moonVis = max(uNightFactor * (1.0 - uRainFactor * 0.85), smoothstep(0.20, 0.90, uSpaceFactor)) * (1.0 - smoothstep(0.08, 0.65, uCosmosFactor));
         if (moonVis > 0.01) {
-          vec3 effMoonDir = normalize(mix(uMoonDir, vec3(0.34, -0.07, -0.94), uSpaceFactor));
+          vec3 effMoonDir = normalize(mix(uMoonDir, vec3(0.22, -0.06, -0.97), uSpaceFactor));
           float moonCos = max(0.0, dot(rd, effMoonDir));
           // Delicate natural lunar atmospheric corona glow
           float lunarHalo = pow(moonCos, 38.0) * 0.08 + pow(moonCos, 240.0) * 0.22;
@@ -975,31 +975,32 @@
         }
       }
 
-      // Fifth Realm: Deep-Space Universe Photographic Emission & Reflection Nebula (Carina / Pillars-of-Creation Palette!)
+      // Fifth Realm: Deep-Space Universe Photographic Hubble/JWST Cosmos (Deep Velvet Void + Localized Delicate Nebula Band!)
       if (uCosmosFactor > 0.01) {
         float cosV = smoothstep(0.02, 0.90, uCosmosFactor);
-        // Seamless spherical domain-warped coordinates (zero seam anywhere in 360 deg!)
-        vec2 nebUvA = vec2(rd.x * 0.55 + rd.z * 0.22, rd.y * 0.62 - rd.z * 0.18) + vec2(uTime * 0.0008, -uTime * 0.0004);
-        vec2 nebUvB = vec2(rd.z * 0.48 - rd.x * 0.25, rd.y * 0.54 + rd.x * 0.24) - vec2(uTime * 0.0006, 0.14);
-        vec4 w1 = texture2D(uDetailTex, nebUvA * 0.95);
-        vec4 w2 = texture2D(uDetailTex, nebUvB * 1.35 + (w1.rg - 0.5) * 0.32);
-        vec4 w3 = texture2D(uDetailTex, nebUvA * 2.65 + (w2.gb - 0.5) * 0.28);
-        vec4 w4 = texture2D(uDetailTex, nebUvB * 5.20 - (w3.ra - 0.5) * 0.16);
+        vec2 nebUvA = vec2(rd.x * 0.42 + rd.z * 0.16, rd.y * 0.48 - rd.z * 0.12) + vec2(uTime * 0.0005, -uTime * 0.0003);
+        vec2 nebUvB = vec2(rd.z * 0.36 - rd.x * 0.18, rd.y * 0.42 + rd.x * 0.16) - vec2(uTime * 0.0004, 0.14);
+        vec4 w1 = texture2D(uDetailTex, nebUvA * 0.85);
+        vec4 w2 = texture2D(uDetailTex, nebUvB * 1.15 + (w1.rg - 0.5) * 0.14);
+        vec4 w3 = texture2D(uDetailTex, nebUvA * 2.35 + (w2.gb - 0.5) * 0.11);
+        vec4 w4 = texture2D(uDetailTex, nebUvB * 4.80);
 
-        float cloudField = w2.r * 0.48 + w3.g * 0.34 + w4.a * 0.18;
-        float ridgeFil = pow(clamp(1.0 - abs(w2.g - w3.r) * 2.6, 0.0, 1.0), 2.2);
-        float bandSweep = exp(-pow((rd.y * 0.82 - rd.x * 0.44 + (w1.r - 0.5) * 0.48) * 2.4, 2.0));
-        float darkDust = smoothstep(0.46, 0.78, w3.a * 0.58 + w2.b * 0.42) * smoothstep(0.28, 0.72, cloudField);
+        float cloudField = w2.r * 0.52 + w3.g * 0.32 + w4.a * 0.16;
+        // Confine luminous nebula strictly to a graceful diagonal galactic dust corridor so 70% stays serene infinite velvet black!
+        float bandCoord = rd.y * 0.85 - rd.x * 0.52 + (w1.r - 0.5) * 0.32;
+        float bandSweep = exp(-pow(bandCoord * 2.55, 2.0));
+        float coreSweep = exp(-pow((bandCoord + 0.06) * 4.4, 2.0));
+        float darkDust = smoothstep(0.46, 0.82, w3.a * 0.62 + w2.b * 0.38) * coreSweep;
 
-        vec3 deepVoid = vec3(0.004, 0.008, 0.022);
-        vec3 cyanIon = vec3(0.05, 0.32, 0.58) * smoothstep(0.32, 0.80, cloudField) * (0.45 + 0.55 * bandSweep);
-        vec3 tealRidge = vec3(0.14, 0.58, 0.76) * ridgeFil * smoothstep(0.36, 0.76, cloudField) * bandSweep * 0.65;
-        vec3 carinaGold = mix(vec3(0.74, 0.30, 0.38), vec3(0.95, 0.64, 0.32), smoothstep(0.35, 0.78, w3.r)) * smoothstep(0.46, 0.82, w2.g * 0.6 + w3.g * 0.4) * bandSweep * 0.62;
-        vec3 nebulaCol = deepVoid + (cyanIon + tealRidge + carinaGold) * (1.0 - darkDust * 0.72);
-        // Fine distant background micro-starfield shimmer embedded inside the deep cosmic nebula
-        float microStar = pow(clamp(w4.r * w4.g * 1.42, 0.0, 1.0), 9.0) * (1.0 - darkDust * 0.65);
-        nebulaCol += vec3(0.86, 0.92, 1.0) * microStar * 1.25;
-        col = mix(col, nebulaCol + col * 0.22, cosV);
+        vec3 deepVoid = vec3(0.002, 0.004, 0.012);
+        vec3 sapphireMist = vec3(0.035, 0.14, 0.32) * smoothstep(0.36, 0.84, cloudField) * bandSweep * 0.72;
+        vec3 cyanWisp = vec3(0.09, 0.36, 0.54) * smoothstep(0.52, 0.88, cloudField) * coreSweep * 0.46;
+        vec3 carinaGold = mix(vec3(0.56, 0.22, 0.34), vec3(0.84, 0.54, 0.28), smoothstep(0.42, 0.82, w3.r)) * smoothstep(0.54, 0.88, w2.g * 0.62 + w3.g * 0.38) * coreSweep * 0.44;
+        vec3 nebulaCol = deepVoid + (sapphireMist + cyanWisp + carinaGold) * (1.0 - darkDust * 0.76);
+        // Razor-sharp distant pinpoint cosmic starfield embedded in the velvet void
+        float microStar = pow(clamp(w4.r * w4.g * 1.46, 0.0, 1.0), 12.0) * (1.0 - darkDust * 0.65);
+        nebulaCol += vec3(0.88, 0.94, 1.0) * microStar * 1.45;
+        col = mix(col, nebulaCol + col * 0.10, cosV);
       }
 
       // Photographic 3D Curved Planetary Horizon & Luminous Electric-Blue Rayleigh Limb Glow in Outer Space (recedes in Universe!)
@@ -1365,8 +1366,8 @@
       vec3 finalCol = mix(lit, uHorizonCol, totalFog);
 
       // 5b. Underwater Lakebed Caustics & Beer-Lambert Cyan-Teal Depth Fog (zero cost when above water!)
-      if (uUnderwaterFactor > 0.01 && vWorldPos.y < 0.25) {
-        float subMask = smoothstep(0.25, -0.35, vWorldPos.y) * uUnderwaterFactor;
+      if (uUnderwaterFactor > 0.01 && vWorldPos.y < 1.2) {
+        float subMask = smoothstep(1.2, -0.05, vWorldPos.y) * uUnderwaterFactor;
         vec3 bedAlbedo = mix(vec3(0.06, 0.16, 0.19), vec3(0.22, 0.31, 0.29), detMid.r * 0.55 + detFine.a * 0.45);
         bedAlbedo = mix(bedAlbedo, vec3(0.11, 0.24, 0.20), smoothstep(0.45, 0.80, detMacro.g) * 0.45);
         float c1 = texture2D(uDetailTex, vWorldPos.xz * 0.11 + vec2(uTime * 0.028, -uTime * 0.022)).g;
@@ -2790,6 +2791,7 @@
     uniform sampler2D uDetailTex;
     uniform float uTime;
     uniform float uCosmosFactor;
+    uniform float uPlanetKind; // 0 = banded gas giant, 1 = rocky icy moonlet
 
     void main() {
       float vis = smoothstep(0.12, 0.82, uCosmosFactor);
@@ -2799,23 +2801,32 @@
       vec3 V = normalize(cameraPosition - vWorldPos);
       vec3 L = normalize(vec3(-0.76, 0.38, 0.52));
 
-      // Seamless 3D gas-giant atmospheric storm bands & swirling equatorial jet streams!
       vec3 ln = normalize(vLocalPos);
       float spin = uTime * 0.014;
-      vec2 bandUv = vec2(ln.x * 0.42 + ln.z * 0.32 + spin, ln.y * 1.45);
-      float turb = texture2D(uDetailTex, bandUv * 1.65).r * 0.55 + texture2D(uDetailTex, bandUv * 3.8 - vec2(spin * 0.6, 0.19)).g * 0.45;
-      float lat = ln.y + (turb - 0.5) * 0.14;
-      float zone1 = sin(lat * 18.0 + turb * 2.8) * 0.5 + 0.5;
-      float zone2 = cos(lat * 9.5 - turb * 1.9) * 0.5 + 0.5;
+      vec3 surf;
+      if (uPlanetKind > 0.5) {
+        // Icy cratered Europa/Enceladus-style rocky moonlet
+        vec2 mUv = vec2(ln.x * 0.75 + ln.z * 0.45, ln.y * 0.85);
+        float c1 = texture2D(uDetailTex, mUv * 2.2).r;
+        float c2 = texture2D(uDetailTex, mUv * 5.8).a;
+        surf = mix(vec3(0.46, 0.54, 0.64), vec3(0.86, 0.90, 0.95), smoothstep(0.28, 0.78, c1 * 0.65 + c2 * 0.35));
+      } else {
+        // Seamless 3D gas-giant atmospheric storm bands & swirling equatorial jet streams!
+        vec2 bandUv = vec2(ln.x * 0.42 + ln.z * 0.32 + spin, ln.y * 1.45);
+        float turb = texture2D(uDetailTex, bandUv * 1.65).r * 0.55 + texture2D(uDetailTex, bandUv * 3.8 - vec2(spin * 0.6, 0.19)).g * 0.45;
+        float lat = ln.y + (turb - 0.5) * 0.14;
+        float zone1 = sin(lat * 18.0 + turb * 2.8) * 0.5 + 0.5;
+        float zone2 = cos(lat * 9.5 - turb * 1.9) * 0.5 + 0.5;
 
-      vec3 cream = vec3(0.92, 0.84, 0.70);
-      vec3 ochre = vec3(0.76, 0.54, 0.34);
-      vec3 umber = vec3(0.46, 0.31, 0.24);
-      vec3 polarIce = vec3(0.42, 0.56, 0.74);
+        vec3 cream = vec3(0.92, 0.84, 0.70);
+        vec3 ochre = vec3(0.76, 0.54, 0.34);
+        vec3 umber = vec3(0.46, 0.31, 0.24);
+        vec3 polarIce = vec3(0.42, 0.56, 0.74);
 
-      vec3 surf = mix(ochre, cream, smoothstep(0.24, 0.78, zone1));
-      surf = mix(surf, umber, smoothstep(0.58, 0.90, zone2) * 0.55);
-      surf = mix(surf, polarIce, smoothstep(0.58, 0.92, abs(ln.y)) * 0.72);
+        surf = mix(ochre, cream, smoothstep(0.24, 0.78, zone1));
+        surf = mix(surf, umber, smoothstep(0.58, 0.90, zone2) * 0.55);
+        surf = mix(surf, polarIce, smoothstep(0.58, 0.92, abs(ln.y)) * 0.72);
+      }
 
       float ndl = dot(N, L);
       float diff = smoothstep(-0.14, 0.78, ndl);
@@ -4768,18 +4779,18 @@
         underwaterGroup.add(fMesh)
         fishSchool3D.push({
           mesh: fMesh,
-          cx: isHeroFish ? (seededRand() - 0.5) * 9.0 : (seededRand() - 0.5) * 18.0,
-          cz: isHeroFish ? (4.0 + seededRand() * 7.5) : (-6.0 + (seededRand() - 0.5) * 22.0),
-          rx: isHeroFish ? (4.8 + seededRand() * 4.5) : (5.5 + seededRand() * 9.5),
-          rz: isHeroFish ? (2.8 + seededRand() * 3.5) : (4.5 + seededRand() * 8.5),
-          baseY: isHeroFish ? (-5.8 + seededRand() * 3.2) : (-9.2 + seededRand() * 6.4),
+          cx: isHeroFish ? (seededRand() - 0.5) * 11.0 : (seededRand() - 0.5) * 20.0,
+          cz: isHeroFish ? (-11.0 + seededRand() * 9.0) : (-22.0 + (seededRand() - 0.5) * 24.0),
+          rx: isHeroFish ? (5.0 + seededRand() * 4.5) : (6.0 + seededRand() * 10.0),
+          rz: isHeroFish ? (3.0 + seededRand() * 3.5) : (4.5 + seededRand() * 8.5),
+          baseY: isHeroFish ? (-6.2 + seededRand() * 3.4) : (-9.6 + seededRand() * 6.4),
           speed: (0.18 + seededRand() * 0.13) * (f % 2 === 0 ? 1 : -1),
           phase: seededRand() * Math.PI * 2,
           fig8: f % 3 === 0 ? 2 : 1
         })
       }
 
-      // 10b. Swaying 3D Underwater Kelp & Waterweed Ribbons framing the flanks (central sightline kept 100% open!)
+      // 10b. Swaying 3D Underwater Kelp & Waterweed Ribbons framing the flanks around open lake center (z = 4.0)
       const kelpGeom = buildKelpClusterGeometry(THREE)
       const kelpMatrices = []
       const kelpPhases = []
@@ -4787,13 +4798,13 @@
       const kDummy = new THREE.Object3D()
       const maxKelp = mobile ? 75 : 135
       for (let i = 0; i < 1800 && kelpMatrices.length < maxKelp; i += 1) {
-        const kx = (seededRand() - 0.5) * 46.0
-        const kz = -34.0 + seededRand() * 54.0
-        // Keep the entire foreground camera lens & central open sightline completely clear of close kelp blades!
-        if (Math.hypot(kx, kz - 19.5) < 11.2) continue
-        if (Math.abs(kx) < 6.8 && kz > -2.0) continue
+        const kx = (seededRand() - 0.5) * 48.0
+        const kz = -46.0 + seededRand() * 54.0
+        // Keep the open center underwater camera lens (0, 4.0) & central sightline completely unobstructed!
+        if (Math.hypot(kx, kz - 4.0) < 11.0) continue
+        if (Math.abs(kx) < 6.5 && kz > -16.0) continue
         const ky = getTerrainHeight(kx, kz)
-        if (ky > -3.4) continue
+        if (ky > -4.5) continue
         kDummy.position.set(kx, ky - 0.25, kz)
         kDummy.rotation.set(0, seededRand() * Math.PI * 2, 0)
         const ks = 0.72 + seededRand() * 0.78
@@ -4828,11 +4839,11 @@
       const uwRockDummy = new THREE.Object3D()
       const maxUwRocks = mobile ? 22 : 36
       for (let i = 0; i < 600 && uwRockMatrices.length < maxUwRocks; i += 1) {
-        const rx = (seededRand() - 0.5) * 42.0
-        const rz = -32.0 + seededRand() * 52.0
-        if (Math.hypot(rx, rz - 19.5) < 9.5) continue
+        const rx = (seededRand() - 0.5) * 44.0
+        const rz = -44.0 + seededRand() * 48.0
+        if (Math.hypot(rx, rz - 4.0) < 10.5) continue
         const ry = getTerrainHeight(rx, rz)
-        if (ry > -4.2) continue
+        if (ry > -5.2) continue
         uwRockDummy.position.set(rx, ry - 0.18, rz)
         uwRockDummy.rotation.set((seededRand() - 0.5) * 0.4, seededRand() * Math.PI * 2, (seededRand() - 0.5) * 0.4)
         uwRockDummy.scale.set(1.1 + seededRand() * 1.9, 0.55 + seededRand() * 0.85, 1.0 + seededRand() * 1.8)
@@ -4856,7 +4867,7 @@
       for (let i = 0; i < bubCount; i += 1) {
         bubPos[i * 3] = (seededRand() - 0.5) * 32.0
         bubPos[i * 3 + 1] = -8.0
-        bubPos[i * 3 + 2] = -18.0 + seededRand() * 36.0
+        bubPos[i * 3 + 2] = -32.0 + seededRand() * 34.0
         bubPhase[i] = seededRand()
         bubSpeed[i] = 0.045 + seededRand() * 0.065
         bubSize[i] = 0.55 + Math.pow(seededRand(), 1.8) * 1.65
@@ -4898,8 +4909,8 @@
       })
       underwaterRaysGroup = new THREE.Group()
       const uwRayCfg = mobile
-        ? [[-10, -7.2, -2, 8.5, 16.5], [1, -7.2, -8, 10.5, 17.5], [11, -7.2, 2, 8.0, 16.0], [-4, -7.2, 8, 7.5, 15.5]]
-        : [[-14, -7.2, -4, 8.5, 17.0], [-5, -7.2, -10, 10.5, 18.0], [3, -7.2, -5, 11.0, 18.0], [12, -7.2, -1, 9.0, 17.0], [-7, -7.2, 7, 7.5, 16.0], [6, -7.2, 9, 8.0, 16.0]]
+        ? [[-10, -7.2, -16, 8.5, 16.5], [1, -7.2, -22, 10.5, 17.5], [11, -7.2, -12, 8.0, 16.0], [-4, -7.2, -6, 7.5, 15.5]]
+        : [[-14, -7.2, -18, 8.5, 17.0], [-5, -7.2, -24, 10.5, 18.0], [3, -7.2, -19, 11.0, 18.0], [12, -7.2, -15, 9.0, 17.0], [-7, -7.2, -7, 7.5, 16.0], [6, -7.2, -5, 8.0, 16.0]]
       for (let r = 0; r < uwRayCfg.length; r += 1) {
         const [rx, ry, rz, rw, rh] = uwRayCfg[r]
         const rm = new THREE.Mesh(new THREE.PlaneGeometry(rw, rh), uwRayMat)
@@ -5063,7 +5074,7 @@
         new THREE.ShaderMaterial({
           vertexShader: PLANET3D_VERT,
           fragmentShader: PLANET3D_FRAG,
-          uniforms: sharedUniforms,
+          uniforms: Object.assign({}, sharedUniforms, { uPlanetKind: { value: 0.0 } }),
           transparent: true
         })
       )
@@ -5088,13 +5099,13 @@
       ringMesh.renderOrder = 5
       exoplanetGroup.add(ringMesh)
 
-      // Delicate icy moonlet orbiting outside the ringed gas giant!
+      // Delicate icy cratered Europa-style moonlet orbiting outside the ringed gas giant!
       exoplanetMoon = new THREE.Mesh(
         new THREE.SphereGeometry(1.75, 20, 16),
         new THREE.ShaderMaterial({
           vertexShader: PLANET3D_VERT,
           fragmentShader: PLANET3D_FRAG,
-          uniforms: sharedUniforms,
+          uniforms: Object.assign({}, sharedUniforms, { uPlanetKind: { value: 1.0 } }),
           transparent: true
         })
       )
@@ -5255,11 +5266,11 @@
         const d = clamp(-worldAltitude, 0, 1)
         const ds = d * d * (3 - 2 * d)
         camXPos = lerp(shoreCamX, totalYaw * 10.0, ds)
-        camYPos = lerp(shoreCamY, -6.6 + totalPitch * 3.0, ds)
-        camZPos = lerp(shoreCamZ, 19.5 + portraitT * 3.0, ds)
+        camYPos = lerp(shoreCamY, -6.2 + totalPitch * 3.0, ds)
+        camZPos = lerp(shoreCamZ, 4.0 + portraitT * 2.5, ds)
         lookX = lerp(shoreLookX, totalYaw * -22.0, ds)
-        lookY = lerp(shoreLookY, 6.2 + totalPitch * 18.0, ds)
-        lookZ = lerp(shoreLookZ, -28.0, ds)
+        lookY = lerp(shoreLookY, 5.2 + totalPitch * 18.0, ds)
+        lookZ = lerp(shoreLookZ, -44.0, ds)
       } else if (worldAltitude > 0.0005 && worldAltitude <= 1.0) {
         const c = clamp(worldAltitude, 0, 1)
         const cs = c * c * (3 - 2 * c)
