@@ -4224,10 +4224,16 @@ html[data-time-mood='dawn']:not([data-theme='dark']) #page-header.nav-fixed #nav
 html.is-sanctuary-rest,
 html.is-sanctuary-rest body {
   overflow: hidden !important;
+  overscroll-behavior: none;
+  touch-action: none;
 }
 
 html.is-sanctuary-rest #theme-sanctuary-webgl {
   touch-action: none;
+}
+
+html.is-sanctuary-rest .sanctuary-rest__scenes {
+  touch-action: pan-x;
 }
 
 html.is-sanctuary-rest #content-inner,
@@ -4428,6 +4434,160 @@ html:not(.is-sanctuary-rest) .sanctuary-rest {
 [data-theme='dark'] .sanctuary-rest__exit {
   background: rgba(255, 255, 255, 0.12) !important;
   color: #f8fafc !important;
+}
+
+/* ==========================================================================
+   四重垂直空间高度标尺 (太空 · 云海 · 湖畔 · 湖底) — 静观模式右侧悬浮玻璃尺
+   ========================================================================== */
+.sanctuary-altitude {
+  position: fixed;
+  right: 22px;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 100;
+  pointer-events: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 10px 10px 8px;
+  border-radius: 22px;
+  background: var(--world-card-bg, rgba(251, 252, 254, 0.70));
+  backdrop-filter: blur(22px) saturate(145%);
+  -webkit-backdrop-filter: blur(22px) saturate(145%);
+  box-shadow:
+    0 18px 44px rgba(10, 18, 34, 0.22),
+    inset 0 1px 0 rgba(255, 255, 255, 0.68);
+  user-select: none;
+  transition: background 0.35s ease, box-shadow 0.35s ease, opacity 0.3s ease;
+}
+
+[data-theme='dark'] .sanctuary-altitude,
+[data-altitude-realm='space'] .sanctuary-altitude,
+[data-altitude-realm='underwater'] .sanctuary-altitude {
+  background: rgba(11, 20, 34, 0.66);
+  box-shadow:
+    0 18px 46px rgba(2, 8, 20, 0.52),
+    inset 0 1px 0 rgba(186, 224, 255, 0.16);
+}
+
+.sanctuary-altitude__readout {
+  font-family: var(--global-font-family, 'Noto Sans SC', sans-serif);
+  font-size: 0.7rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  font-variant-numeric: tabular-nums;
+  color: #334155;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.08);
+  min-width: 44px;
+  text-align: center;
+}
+
+[data-theme='dark'] .sanctuary-altitude__readout,
+[data-altitude-realm='space'] .sanctuary-altitude__readout,
+[data-altitude-realm='underwater'] .sanctuary-altitude__readout {
+  color: rgba(226, 240, 255, 0.92);
+  background: rgba(148, 197, 255, 0.14);
+}
+
+.sanctuary-altitude__body {
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+}
+
+.sanctuary-altitude__track {
+  position: relative;
+  width: 3px;
+  margin: 12px 0;
+  border-radius: 999px;
+  background: linear-gradient(
+    180deg,
+    rgba(99, 145, 235, 0.55) 0%,
+    rgba(226, 236, 248, 0.52) 34%,
+    rgba(71, 134, 152, 0.55) 66%,
+    rgba(28, 150, 168, 0.68) 100%
+  );
+}
+
+.sanctuary-altitude__thumb {
+  position: absolute;
+  left: 50%;
+  top: 66.7%;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  transform: translate(-50%, -50%);
+  background: #1e293b;
+  box-shadow:
+    0 0 0 2.5px rgba(255, 255, 255, 0.88),
+    0 2px 8px rgba(15, 23, 42, 0.35);
+  transition: top 0.16s ease-out, background 0.25s ease, box-shadow 0.25s ease;
+}
+
+[data-theme='dark'] .sanctuary-altitude__thumb,
+[data-altitude-realm='space'] .sanctuary-altitude__thumb,
+[data-altitude-realm='underwater'] .sanctuary-altitude__thumb {
+  background: #7dd3fc;
+  box-shadow:
+    0 0 0 2.5px rgba(11, 22, 38, 0.86),
+    0 0 12px rgba(125, 211, 252, 0.85);
+}
+
+.sanctuary-altitude__stops {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.sanctuary-altitude__stops button {
+  appearance: none;
+  border: none;
+  outline: none;
+  cursor: pointer;
+  padding: 5px 10px;
+  border-radius: 999px;
+  font-size: 0.76rem;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  color: #334155;
+  background: transparent;
+  transition: background 0.2s ease, color 0.2s ease, transform 0.2s ease;
+  white-space: nowrap;
+}
+
+[data-theme='dark'] .sanctuary-altitude__stops button,
+[data-altitude-realm='space'] .sanctuary-altitude__stops button,
+[data-altitude-realm='underwater'] .sanctuary-altitude__stops button {
+  color: rgba(226, 238, 252, 0.82);
+}
+
+.sanctuary-altitude__stops button:hover {
+  background: rgba(255, 255, 255, 0.74);
+  color: #0f172a;
+}
+
+[data-theme='dark'] .sanctuary-altitude__stops button:hover,
+[data-altitude-realm='space'] .sanctuary-altitude__stops button:hover,
+[data-altitude-realm='underwater'] .sanctuary-altitude__stops button:hover {
+  background: rgba(255, 255, 255, 0.14);
+  color: #ffffff;
+}
+
+.sanctuary-altitude__stops button.is-active {
+  background: #1e293b;
+  color: #f8fafc;
+  box-shadow: 0 4px 12px rgba(15, 23, 42, 0.22);
+}
+
+[data-theme='dark'] .sanctuary-altitude__stops button.is-active,
+[data-altitude-realm='space'] .sanctuary-altitude__stops button.is-active,
+[data-altitude-realm='underwater'] .sanctuary-altitude__stops button.is-active {
+  background: rgba(224, 242, 254, 0.92);
+  color: #0b1628;
+  box-shadow: 0 4px 14px rgba(125, 211, 252, 0.34);
 }
 
 /* Seasonal click spark variants (explicit dimensions so every season renders crisp micro-sparks!) */
@@ -5545,5 +5705,35 @@ html.is-reading-depth .sanctuary-music:not(:hover):not(:focus-within):not(.is-op
     max-width: 96px;
     overflow: hidden;
     text-overflow: ellipsis;
+  }
+
+  /* Compact right-edge mobile altitude rail clear of top clock and 2-row bottom bar */
+  .sanctuary-altitude {
+    right: max(8px, env(safe-area-inset-right, 0px));
+    top: 52%;
+    padding: 8px 6px 8px 6px;
+    border-radius: 18px;
+    gap: 6px;
+  }
+
+  .sanctuary-altitude__readout {
+    font-size: 0.64rem;
+    padding: 2px 5px;
+    min-width: 36px;
+  }
+
+  .sanctuary-altitude__body {
+    gap: 5px;
+  }
+
+  .sanctuary-altitude__stops {
+    gap: 4px;
+  }
+
+  .sanctuary-altitude__stops button {
+    min-height: 32px;
+    padding: 4px 7px;
+    font-size: 0.72rem;
+    letter-spacing: 0.04em;
   }
 }

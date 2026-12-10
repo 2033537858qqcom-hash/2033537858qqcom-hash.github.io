@@ -42,11 +42,60 @@
   }
 
   const REST_QUOTES = [
-    '山中无甲子，寒尽不知年。可直接按住天空中的日月拨动晨昏，或轻触湖面看涟漪扩散。',
-    '风吹过山谷的时候，云影和湖水都在呼吸。滚动鼠标滚轮，可向湖心缓缓推进。',
-    '在空白处按住鼠标左右拖拽，可以环视整座 3D 山谷与远方雪峰。',
-    '不必追赶时间，听一会儿松风或细雨，让视线停在远山与流云之间。'
+    '山中无甲子，寒尽不知年。上下滚动可潜入湖底或飞升云海太空，左右拖拽环视山谷。',
+    '风吹过山谷的时候，云影和湖水都在呼吸。在右侧高度尺选择四重境界，随时漫游天地之间。',
+    '按住天空中的日月可拨动晨昏，轻触湖面看涟漪扩散，向上滑入云海星穹。',
+    '不必追赶时间，听一会儿松风或细雨，或潜入静谧湖底感受柔和低沉的水声。'
   ]
+
+  const ALTITUDE_REALMS = {
+    space: {
+      id: 'space',
+      label: '太空',
+      desc: '星穹轨境',
+      target: 2,
+      quote: '跃出大气层之外，湛蓝星弧在脚下静静流转，星河昼夜不眠。向下滚动即可重返云海与湖畔。'
+    },
+    clouds: {
+      id: 'clouds',
+      label: '云海',
+      desc: '苍穹云巅',
+      target: 1,
+      quote: '脚下是无边流云，远方雪峰自云海中破浪而出。继续向上可抵近太空，向下回归湖畔。'
+    },
+    shore: {
+      id: 'shore',
+      label: '湖畔',
+      desc: '山水栖居',
+      target: 0,
+      quote: '山中无甲子，寒尽不知年。上下滚动可潜入湖底或飞升云海太空，左右拖拽环视山谷。'
+    },
+    underwater: {
+      id: 'underwater',
+      label: '湖底',
+      desc: '碧渊静水',
+      target: -1,
+      quote: '耳畔风声化作水下沉静低鸣，仰望湖面可见折射天窗与轻舟剪影，游鱼正自水草间掠过。'
+    }
+  }
+
+  const resolveAltitudeRealm = alt => {
+    const a = Number(alt) || 0
+    if (a >= 1.42) return ALTITUDE_REALMS.space
+    if (a >= 0.46) return ALTITUDE_REALMS.clouds
+    if (a <= -0.34) return ALTITUDE_REALMS.underwater
+    return ALTITUDE_REALMS.shore
+  }
+
+  const formatElevation = alt => {
+    const a = Number(alt) || 0
+    if (a < -0.04) return Math.round(a * 12) + 'm'
+    if (a <= 0.04) return '0m'
+    if (a <= 1.0) return Math.round(a * 3200).toLocaleString('en-US') + 'm'
+    const t = Math.min(1, a - 1.0)
+    const km = Math.round(3.2 + Math.pow(t, 2.2) * 416.8)
+    return km + 'km'
+  }
 
   const state = {
     override: 'auto',
@@ -66,12 +115,15 @@
     windKmh: 9,
     activeScene: 'autumn',
     restMode: false,
-    sound: ''
+    sound: '',
+    altitude: 0,
+    targetAltitude: 0
   }
 
   let restQuoteIndex = 0
   let restClockTimer = 0
   let restQuoteTimer = 0
+  let lastQuoteRealmId = 'shore'
 
   try {
     const savedOverride = sessionStorage.getItem(OVERRIDE_KEY)
@@ -234,6 +286,7 @@
       effectiveWeather,
       sceneMeta: meta,
       toggleSound: startAmbientSound,
+      setAltitude: val => setAltitude(val, false),
       setManualHour: h => {
         const clamped = Math.max(0, Math.min(23.98, Number(h) || 0))
         state.manualHour = clamped
@@ -309,12 +362,40 @@
   }
 
   /* ==========================================================================
-     Web Audio API 0KB 自然环境白噪音合成器（细雨 / 松风 / 炉火）
+     Web Audio API 0KB 自然环境白噪音合成器（细雨 / 松风 / 炉火 + 海拔声学滤波）
      ========================================================================== */
   let audioCtx = null
   let activeSoundNode = null
   let activeGain = null
+  let activeAltLowpass = null
+  let activeAltGain = null
   let activeTimer = 0
+
+  const updateAmbientForAltitude = alt => {
+    if (!audioCtx || !activeAltLowpass || !activeAltGain) return
+    const a = Math.max(-1, Math.min(2, Number(alt) || 0))
+    let cutoff = 18000
+    let gainMult = 1.0
+    if (a < 0) {
+      // Smooth underwater acoustic muffling: 18 kHz -> 420 Hz warm low-pass
+      const u = Math.min(1, -a)
+      cutoff = 18000 * Math.pow(420 / 18000, Math.pow(u, 0.72))
+      gainMult = 1.0 - 0.14 * u
+    } else if (a <= 1.0) {
+      // High-altitude cloud sea: softer, airier ambience
+      cutoff = 18000 * Math.pow(2600 / 18000, a * 0.85)
+      gainMult = 1.0 - 0.28 * a
+    } else {
+      // Outer space orbit: gradual tranquil fade into near-silence
+      const s = Math.min(1, a - 1.0)
+      cutoff = 2600 * Math.pow(360 / 2600, s)
+      gainMult = Math.max(0.04, 0.72 * (1.0 - s * 0.94))
+    }
+    try {
+      activeAltLowpass.frequency.setTargetAtTime(cutoff, audioCtx.currentTime, 0.18)
+      activeAltGain.gain.setTargetAtTime(gainMult, audioCtx.currentTime, 0.22)
+    } catch (e) {}
+  }
 
   const stopAmbientSound = () => {
     window.clearInterval(activeTimer)
@@ -325,13 +406,23 @@
       } catch (e) {}
     }
     const nodeToStop = activeSoundNode
+    const lpToStop = activeAltLowpass
+    const agToStop = activeAltGain
     activeSoundNode = null
     activeGain = null
+    activeAltLowpass = null
+    activeAltGain = null
     state.sound = ''
     window.setTimeout(() => {
       if (nodeToStop) {
         try { nodeToStop.stop() } catch (e) {}
         try { nodeToStop.disconnect() } catch (e) {}
+      }
+      if (lpToStop) {
+        try { lpToStop.disconnect() } catch (e) {}
+      }
+      if (agToStop) {
+        try { agToStop.disconnect() } catch (e) {}
       }
     }, 280)
     updateSanctuaryUI()
@@ -372,6 +463,14 @@
     src.loop = true
 
     const filter = audioCtx.createBiquadFilter()
+    const altLowpass = audioCtx.createBiquadFilter()
+    altLowpass.type = 'lowpass'
+    altLowpass.frequency.value = 18000
+    altLowpass.Q.value = 0.72
+
+    const altGain = audioCtx.createGain()
+    altGain.gain.setValueAtTime(1.0, audioCtx.currentTime)
+
     const masterGain = audioCtx.createGain()
     masterGain.gain.setValueAtTime(0.001, audioCtx.currentTime)
 
@@ -406,7 +505,7 @@
           popGain.gain.setValueAtTime(0.016 * Math.random(), audioCtx.currentTime)
           popGain.gain.exponentialRampToValueAtTime(0.0001, audioCtx.currentTime + 0.035)
           popOsc.connect(popGain)
-          popGain.connect(audioCtx.destination)
+          popGain.connect(altLowpass)
           popOsc.start()
           popOsc.stop(audioCtx.currentTime + 0.04)
         }
@@ -414,13 +513,18 @@
     }
 
     src.connect(filter)
-    filter.connect(masterGain)
+    filter.connect(altLowpass)
+    altLowpass.connect(altGain)
+    altGain.connect(masterGain)
     masterGain.connect(audioCtx.destination)
     src.start()
 
     activeSoundNode = src
     activeGain = masterGain
+    activeAltLowpass = altLowpass
+    activeAltGain = altGain
     state.sound = kind
+    updateAmbientForAltitude(state.altitude)
     updateSanctuaryUI()
   }
 
@@ -466,6 +570,67 @@
     applyAtmosphere()
   }
 
+  const updateAltitudeUI = alt => {
+    const a = Math.max(-1, Math.min(2, Number(alt) || 0))
+    const realm = resolveAltitudeRealm(a)
+    root.setAttribute('data-altitude-realm', realm.id)
+
+    const readout = document.getElementById('sanctuary-altitude-readout')
+    if (readout) readout.textContent = formatElevation(a)
+
+    const thumb = document.getElementById('sanctuary-altitude-thumb')
+    if (thumb) {
+      const pct = Math.max(0, Math.min(100, ((2 - a) / 3) * 100))
+      thumb.style.top = pct.toFixed(1) + '%'
+    }
+
+    document.querySelectorAll('[data-altitude-pick]').forEach(btn => {
+      const targetVal = parseFloat(btn.getAttribute('data-altitude-pick'))
+      const btnRealm = resolveAltitudeRealm(targetVal)
+      const isAct = btnRealm.id === realm.id
+      btn.classList.toggle('is-active', isAct)
+      btn.setAttribute('aria-pressed', isAct ? 'true' : 'false')
+    })
+
+    if (state.restMode) {
+      updateRestClock()
+      if (realm.id !== lastQuoteRealmId) {
+        lastQuoteRealmId = realm.id
+        const qEl = document.getElementById('sanctuary-rest-quote')
+        if (qEl && realm.quote) {
+          qEl.style.opacity = '0'
+          window.setTimeout(() => {
+            if (state.restMode && resolveAltitudeRealm(state.altitude).id === realm.id) {
+              qEl.textContent = realm.quote
+              qEl.style.opacity = '1'
+            }
+          }, 240)
+        }
+      }
+    }
+  }
+
+  const setAltitude = (nextVal, fromRenderer) => {
+    const clamped = Math.max(-1, Math.min(2, Number(nextVal) || 0))
+    state.altitude = clamped
+    if (!fromRenderer) {
+      state.targetAltitude = clamped
+    }
+    if (window.__blogAtmosphere) {
+      window.__blogAtmosphere.altitude = state.altitude
+      window.__blogAtmosphere.targetAltitude = state.targetAltitude
+    }
+    updateAmbientForAltitude(clamped)
+    updateAltitudeUI(clamped)
+    if (!fromRenderer) {
+      try {
+        window.dispatchEvent(new CustomEvent('blog:altitude-change', {
+          detail: { altitude: clamped }
+        }))
+      } catch (e) {}
+    }
+  }
+
   const toggleRestMode = force => {
     const next = typeof force === 'boolean' ? force : !state.restMode
     state.restMode = next
@@ -477,11 +642,14 @@
       }
       const overlay = ensureRestOverlay()
       if (overlay) overlay.hidden = false
+      lastQuoteRealmId = resolveAltitudeRealm(state.altitude).id
+      updateAltitudeUI(state.altitude)
       updateRestClock()
       updateRestMusicBtn()
     } else {
       const overlay = document.getElementById('sanctuary-rest-overlay')
       if (overlay) overlay.hidden = true
+      setAltitude(0, false)
       syncScrollDepth()
     }
     applyAtmosphere()
@@ -493,12 +661,17 @@
     if (!clockEl || !metaEl) return
     clockEl.textContent = formatHour(state.hourFloat)
     const meta = SCENE_META[state.activeScene] || SCENE_META.autumn
+    const realm = resolveAltitudeRealm(state.altitude)
+    const elevStr = formatElevation(state.altitude)
+    const realmTag = realm.id === 'shore'
+      ? (meta.label + ' · ' + meta.desc)
+      : (realm.label + ' · ' + realm.desc + ' ' + elevStr)
     metaEl.textContent = [
       state.city,
       state.solarTerm,
-      meta.label + ' · ' + meta.desc,
-      state.tempC + '°C',
-      state.windKmh ? '风速 ' + state.windKmh + ' km/h' : ''
+      realmTag,
+      realm.id === 'space' ? '轨道高度 ' + elevStr : (state.tempC + '°C'),
+      (realm.id === 'shore' && state.windKmh) ? ('风速 ' + state.windKmh + ' km/h') : ''
     ].filter(Boolean).join('  /  ')
   }
 
@@ -530,6 +703,20 @@
         '<div class="sanctuary-rest__meta" id="sanctuary-rest-meta"></div>' +
         '<p class="sanctuary-rest__quote" id="sanctuary-rest-quote">' + REST_QUOTES[0] + '</p>' +
       '</div>' +
+      '<nav class="sanctuary-altitude" id="sanctuary-altitude-rail" aria-label="垂直空间高度">' +
+        '<div class="sanctuary-altitude__readout" id="sanctuary-altitude-readout">0m</div>' +
+        '<div class="sanctuary-altitude__body">' +
+          '<div class="sanctuary-altitude__track" aria-hidden="true">' +
+            '<span class="sanctuary-altitude__thumb" id="sanctuary-altitude-thumb"></span>' +
+          '</div>' +
+          '<div class="sanctuary-altitude__stops" role="group" aria-label="快速切换垂直境界">' +
+            '<button type="button" data-altitude-pick="2" aria-pressed="false" title="跃出大气层 · 太空轨境 (420km)">太空</button>' +
+            '<button type="button" data-altitude-pick="1" aria-pressed="false" title="穿越云层 · 云海天境 (3,200m)">云海</button>' +
+            '<button type="button" data-altitude-pick="0" class="is-active" aria-pressed="true" title="回到湖畔 · 山水栖居 (0m)">湖畔</button>' +
+            '<button type="button" data-altitude-pick="-1" aria-pressed="false" title="潜入水中 · 湖底幽境 (-12m)">湖底</button>' +
+          '</div>' +
+        '</div>' +
+      '</nav>' +
       '<div class="sanctuary-rest__bar">' +
         '<div class="sanctuary-rest__scenes" role="group" aria-label="切换天时">' +
           '<button type="button" data-scene-pick="auto">实况</button>' +
@@ -568,13 +755,17 @@
     window.clearInterval(restQuoteTimer)
     restQuoteTimer = window.setInterval(() => {
       if (!state.restMode) return
+      // Only cycle lakeside quotes while at shore; other realms keep their dedicated poetic cue
+      if (resolveAltitudeRealm(state.altitude).id !== 'shore') return
       const qEl = document.getElementById('sanctuary-rest-quote')
       if (!qEl) return
       restQuoteIndex = (restQuoteIndex + 1) % REST_QUOTES.length
       qEl.style.opacity = '0'
       window.setTimeout(() => {
-        qEl.textContent = REST_QUOTES[restQuoteIndex]
-        qEl.style.opacity = '1'
+        if (state.restMode && resolveAltitudeRealm(state.altitude).id === 'shore') {
+          qEl.textContent = REST_QUOTES[restQuoteIndex]
+          qEl.style.opacity = '1'
+        }
       }, 320)
     }, 14000)
 
@@ -808,12 +999,38 @@
     }
   })
 
+  window.addEventListener('blog:altitude-sync', event => {
+    const val = event && event.detail && typeof event.detail.altitude === 'number'
+      ? event.detail.altitude
+      : null
+    if (val === null) return
+    setAltitude(val, true)
+  })
+
   document.addEventListener('keydown', event => {
     if (event.key === 'Escape' && state.restMode) {
       toggleRestMode(false)
     } else if (event.altKey && (event.key === 'r' || event.key === 'R')) {
       event.preventDefault()
       toggleRestMode()
+    } else if (state.restMode && !event.metaKey && !event.ctrlKey && !event.altKey) {
+      if (event.key === 'ArrowUp') {
+        event.preventDefault()
+        setAltitude(state.targetAltitude + 0.35, false)
+      } else if (event.key === 'ArrowDown') {
+        event.preventDefault()
+        setAltitude(state.targetAltitude - 0.35, false)
+      } else if (event.key === 'PageUp') {
+        event.preventDefault()
+        const stops = [-1, 0, 1, 2]
+        const nextStop = stops.find(s => s > state.targetAltitude + 0.08)
+        setAltitude(typeof nextStop === 'number' ? nextStop : 2, false)
+      } else if (event.key === 'PageDown') {
+        event.preventDefault()
+        const stops = [2, 1, 0, -1]
+        const nextStop = stops.find(s => s < state.targetAltitude - 0.08)
+        setAltitude(typeof nextStop === 'number' ? nextStop : -1, false)
+      }
     }
   })
 
@@ -889,6 +1106,14 @@
     if (exitBtn) {
       event.stopPropagation()
       toggleRestMode(false)
+      return
+    }
+
+    const altBtn = target.closest('[data-altitude-pick]')
+    if (altBtn) {
+      event.stopPropagation()
+      const targetAlt = parseFloat(altBtn.getAttribute('data-altitude-pick'))
+      if (!isNaN(targetAlt)) setAltitude(targetAlt, false)
       return
     }
 

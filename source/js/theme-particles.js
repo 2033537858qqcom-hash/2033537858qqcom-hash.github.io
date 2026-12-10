@@ -57,6 +57,9 @@
   let camPitch = 0
   let camZoomTarget = 0
   let camZoom = 0
+  let worldAltitude = 0
+  let worldAltitudeTarget = 0
+  let lastSyncedAltitude = 0
   let userLookYaw = 0
   let userLookPitch = 0
   let isDraggingWorld = false
@@ -65,6 +68,7 @@
   let dragStartY = 0
   let dragStartYaw = 0
   let dragStartPitch = 0
+  let dragStartAltitude = 0
 
   let breezeVx = 0
   let breezeVy = 0
@@ -261,6 +265,20 @@
     const fgLWarp = 1.0 + 0.14 * Math.sin(fgLAng * 3.0 + 1.2)
     const fgL = Math.exp(-Math.pow((x + 23.0) / (11.2 * fgLWarp), 2) - Math.pow((z - 14.0) / (10.5 * fgLWarp), 2))
     h = Math.max(h, -2.0 + fgL * (4.3 + hillNoise * 0.55))
+
+    // Deepen open central lake basin (-14m..-16m) for underwater diving while leaving ALL shorelines,
+    // shallow pebble beds (vDepth < 1.35m), pavilion bay, and pier bank 100% unchanged!
+    if (h < -0.9) {
+      const deepZ = smoothstep(-86.0, -54.0, z) * (1.0 - smoothstep(22.0, 34.0, z))
+      const deepHalfW = lerp(30.0, 16.5, smoothstep(-32.0, 22.0, z))
+      const deepX = 1.0 - smoothstep(deepHalfW * 0.45, deepHalfW, Math.abs(x - riverCenter * 0.35))
+      const clearOfPav = smoothstep(11.0, 22.0, Math.hypot(x + 23.5, z + 39.5))
+      const clearOfPier = smoothstep(5.5, 13.5, Math.hypot(x - 10.5, z - 16.5))
+      const deepFactor = clamp(deepZ * deepX * clearOfPav * clearOfPier, 0, 1)
+      const subFade = smoothstep(-0.9, -2.4, h)
+      const bedRelief = (fbmCPU(x * 0.08 + 2.1, z * 0.08 - 1.7, 3, 733) - 0.5) * 2.2
+      h -= deepFactor * subFade * (11.6 + bedRelief)
+    }
 
     return h
   }
@@ -765,7 +783,7 @@
     varying vec3 vWorldDir;
     void main() {
       vec4 wp = modelMatrix * vec4(position, 1.0);
-      vWorldDir = wp.xyz;
+      vWorldDir = wp.xyz - cameraPosition;
       gl_Position = projectionMatrix * viewMatrix * wp;
     }
   `
@@ -782,12 +800,17 @@
     uniform float uNightFactor;
     uniform float uRainFactor;
     uniform float uSnowFactor;
+    uniform float uUnderwaterFactor;
+    uniform float uCloudSeaFactor;
+    uniform float uSpaceFactor;
+    uniform float uCloudVeil;
     uniform vec3 uZenithCol;
     uniform vec3 uMidSkyCol;
     uniform vec3 uHorizonCol;
     uniform vec3 uSunCol;
     uniform vec3 uSunDir;
     uniform vec3 uMoonDir;
+    uniform vec3 uUnderWaterFogCol;
     uniform sampler2D uDetailTex;
 
     float sampleSkyCloud(vec2 uv, float cover) {
@@ -803,35 +826,42 @@
       vec3 rd = normalize(vWorldDir);
       float skyT = clamp(rd.y, 0.0, 1.0);
 
+      // Deepen upper stratosphere zenith cobalt when soaring into the Cloud Sea, then thin into orbital obsidian!
+      vec3 highZenith = mix(uZenithCol, uZenithCol * vec3(0.46, 0.62, 0.94), uCloudSeaFactor * 0.65);
       vec3 lower = mix(uHorizonCol, uMidSkyCol, smoothstep(0.0, 0.34, skyT));
-      vec3 col = mix(lower, uZenithCol, smoothstep(0.24, 0.94, skyT));
+      vec3 col = mix(lower, highZenith, smoothstep(0.24, 0.94, skyT));
 
-      // Rayleigh / Mie solar horizon scattering glow
+      // Rayleigh / Mie solar horizon scattering glow (thins naturally as atmosphere fades in outer space)
+      float atmoKeep = 1.0 - smoothstep(0.08, 0.82, uSpaceFactor);
       float azAlign = clamp(dot(normalize(rd.xz + vec2(0.0001)), normalize(uSunDir.xz + vec2(0.0001))) * 0.5 + 0.5, 0.0, 1.0);
       float horizonBand = exp(-skyT * 4.8);
-      col = mix(col, col + uSunCol * 0.36, pow(azAlign, 1.65) * horizonBand * (uTwilightFactor * 0.98 + uDayFactor * 0.24) * (1.0 - uRainFactor * 0.85));
+      col = mix(col, col + uSunCol * 0.36, pow(azAlign, 1.65) * horizonBand * (uTwilightFactor * 0.98 + uDayFactor * 0.24) * (1.0 - uRainFactor * 0.85) * atmoKeep);
+
+      // Transition atmosphere cleanly into deep velvet outer-space cosmos as uSpaceFactor approaches 1.0!
+      vec3 spaceBg = mix(vec3(0.003, 0.007, 0.020), vec3(0.008, 0.015, 0.036), smoothstep(-0.25, 0.65, rd.y));
+      col = mix(spaceBg, col, atmoKeep);
 
       float sunCos = max(0.0, dot(rd, uSunDir));
-      float sunVis = clamp((uDayFactor + uTwilightFactor * 0.95) * (1.0 - uRainFactor * 0.88), 0.0, 1.0);
-      col += uSunCol * (pow(sunCos, 6.0) * 0.22 + pow(sunCos, 46.0) * 0.46 + smoothstep(0.9990, 0.9996, sunCos) * 1.45) * sunVis;
+      float sunVis = clamp((uDayFactor + uTwilightFactor * 0.95) * (1.0 - uRainFactor * 0.88 * atmoKeep), 0.0, 1.0);
+      col += uSunCol * (pow(sunCos, 6.0) * 0.22 * atmoKeep + pow(sunCos, 46.0) * 0.46 + smoothstep(0.9990, 0.9996, sunCos) * 1.65) * sunVis;
 
       // Subtle atmospheric crepuscular sun corona rays
-      if (sunVis > 0.05 && skyT > 0.01) {
+      if (sunVis > 0.05 && skyT > 0.01 && atmoKeep > 0.05) {
         float ang = atan(rd.y - uSunDir.y, rd.x - uSunDir.x);
         float rayPattern = texture2D(uDetailTex, vec2(ang * 0.95 + uTime * 0.004, 0.25)).r;
         float rays = pow(sunCos, 5.0) * smoothstep(0.38, 0.86, rayPattern) * (0.14 * uTwilightFactor + 0.055 * uDayFactor);
-        col += uSunCol * rays * sunVis;
+        col += uSunCol * rays * sunVis * atmoKeep;
       }
 
       // Seamless Curved-Dome Volumetric Multi-Octave Clouds with 3-Tap Directional Sun Self-Shadowing!
-      if (skyT > 0.025) {
+      if (skyT > 0.025 && atmoKeep > 0.05) {
         float horizonFade = smoothstep(0.025, 0.13, skyT) * (1.0 - smoothstep(0.76, 0.96, skyT));
         float domeDist = 1.0 / (skyT + 0.16);
         vec2 drift = vec2(uTime * (0.0032 + uWindSpeed * 0.0022), -uTime * 0.0012);
         vec2 cUv = rd.xz * domeDist * 0.135 + drift;
         float effCover = clamp(0.26 + uCloudCover * 0.72 + uRainFactor * 0.44, 0.28, 0.96);
         float dens = sampleSkyCloud(cUv, effCover);
-        float nightKeep = 1.0 - uNightFactor * (0.90 - uRainFactor * 0.74);
+        float nightKeep = (1.0 - uNightFactor * (0.90 - uRainFactor * 0.74)) * atmoKeep;
         if (dens > 0.01 && nightKeep > 0.03) {
           vec2 sunStep = normalize(uSunDir.xz + vec2(0.0001)) * 0.048;
           float occ =
@@ -852,7 +882,7 @@
           vec3 cloudCol = mix(cShade, cLit, clamp(sunLit * 0.88 + 0.12 * powder, 0.0, 1.0));
           cloudCol += uSunCol * silverRim * (0.72 + 0.58 * uTwilightFactor);
           cloudCol = mix(uHorizonCol, cloudCol, smoothstep(0.03, 0.20, skyT));
-          float alpha = clamp(dens * (0.84 + 0.14 * uRainFactor) * horizonFade * nightKeep, 0.0, 0.92);
+          float alpha = clamp(dens * (0.84 + 0.14 * uRainFactor) * horizonFade * nightKeep * (1.0 - uCloudSeaFactor * 0.62), 0.0, 0.92);
           col = mix(col, cloudCol, alpha);
         }
 
@@ -861,49 +891,124 @@
         float cir = texture2D(uDetailTex, cirUv).r * texture2D(uDetailTex, cirUv * 2.4 + vec2(0.28, 0.64)).g;
         float cirMask = smoothstep(0.36, 0.72, cir) * smoothstep(0.10, 0.34, skyT) * (1.0 - smoothstep(0.72, 0.96, skyT));
         vec3 cirTint = mix(uHorizonCol, vec3(1.0), 0.68 * uDayFactor) + uSunCol * pow(sunCos, 4.0) * 0.28 * sunVis;
-        col = mix(col, cirTint, cirMask * 0.24 * (1.0 - uNightFactor * 0.90) * (1.0 - uRainFactor * 0.85));
+        col = mix(col, cirTint, cirMask * 0.24 * (1.0 - uNightFactor * 0.90) * (1.0 - uRainFactor * 0.85) * atmoKeep);
       }
 
-      // Crisp Astrophotography-Grade Milky Way + Dark Dust Rift + Subtle Airglow + Aurora + Crescent Moon
-      if (uNightFactor > 0.02 && skyT > 0.0) {
-        vec2 mUv = rd.xz / (rd.y + 0.40) * 0.54;
+      // Crisp Astrophotography-Grade Milky Way + Dark Dust Rift + Aurora + Crescent Moon (visible at Night AND in Outer Space!)
+      float cosmosVis = max(uNightFactor * (1.0 - uRainFactor * 0.94), smoothstep(0.12, 0.88, uSpaceFactor) * 0.98);
+      if (cosmosVis > 0.02 && rd.y > mix(0.0, -0.45, uSpaceFactor)) {
+        float cElev = max(0.02, rd.y + 0.48 * uSpaceFactor);
+        vec2 mUv = rd.xz / (cElev + 0.42) * 0.52;
         vec4 nTex1 = texture2D(uDetailTex, mUv);
         vec4 nTex2 = texture2D(uDetailTex, mUv * 2.9 + vec2(0.37, 0.23));
         vec4 nTex3 = texture2D(uDetailTex, mUv * 6.2 - vec2(0.18, 0.51));
-        float galacticCoord = rd.x * 0.66 + (rd.y - 0.36);
-        float milkyCore = exp(-pow(galacticCoord * 5.6, 2.0)) * smoothstep(0.05, 0.26, skyT);
-        float milkyWide = exp(-pow(galacticCoord * 2.5, 2.0)) * smoothstep(0.04, 0.28, skyT);
-        float dustRift = smoothstep(0.34, 0.72, nTex2.r * 0.65 + nTex3.a * 0.35) * exp(-pow(galacticCoord * 11.5, 2.0));
-        float starCloud = smoothstep(0.42, 0.82, nTex1.r * 0.55 + nTex3.g * 0.45);
+        float galacticCoord = rd.x * mix(0.66, 0.54, uSpaceFactor) + (rd.y - mix(0.36, -0.14, uSpaceFactor));
+        float elevMask = smoothstep(mix(0.04, -0.45, uSpaceFactor), mix(0.26, -0.26, uSpaceFactor), rd.y);
+        float milkyCore = exp(-pow(galacticCoord * 5.0, 2.0)) * elevMask;
+        float milkyWide = exp(-pow(galacticCoord * 2.2, 2.0)) * elevMask;
+        float dustRift = smoothstep(0.34, 0.72, nTex2.r * 0.65 + nTex3.a * 0.35) * exp(-pow(galacticCoord * 10.5, 2.0));
+        float starCloud = smoothstep(0.40, 0.82, nTex1.r * 0.55 + nTex3.g * 0.45);
 
-        vec3 outerNebula = vec3(0.06, 0.14, 0.36);
-        vec3 innerCore = mix(vec3(0.28, 0.40, 0.72), vec3(0.68, 0.54, 0.76), nTex1.g);
-        vec3 milkyCol = outerNebula * milkyWide * (0.35 + 0.65 * starCloud) + innerCore * milkyCore * (0.38 + 0.82 * starCloud);
+        vec3 outerNebula = mix(vec3(0.06, 0.14, 0.36), vec3(0.09, 0.18, 0.46), uSpaceFactor);
+        vec3 innerCore = mix(vec3(0.28, 0.40, 0.72), vec3(0.76, 0.58, 0.86), nTex1.g);
+        vec3 milkyCol = outerNebula * milkyWide * (0.38 + 0.62 * starCloud) + innerCore * milkyCore * (0.44 + 0.86 * starCloud);
         milkyCol *= (1.0 - dustRift * 0.78);
-        col += milkyCol * 0.44 * uNightFactor * (1.0 - uRainFactor * 0.94);
+        col += milkyCol * (0.44 + 0.34 * uSpaceFactor) * cosmosVis;
 
-        // Subtle photographic dark-sky horizon airglow band
-        float airglow = exp(-pow((skyT - 0.07) * 11.0, 2.0)) * 0.055 * uNightFactor * (1.0 - uRainFactor * 0.85);
+        // Subtle photographic dark-sky horizon airglow band (lakeside night only)
+        float airglow = exp(-pow((skyT - 0.07) * 11.0, 2.0)) * 0.055 * uNightFactor * (1.0 - uRainFactor * 0.85) * atmoKeep;
         col += vec3(0.10, 0.32, 0.46) * airglow;
 
-        // Northern Aurora Ribbon in winter / cold nights
-        float auroraW = uNightFactor * (0.12 + 0.88 * uSnowFactor) * (1.0 - uRainFactor);
+        // Northern Aurora Ribbon in winter / cold nights or faintly dancing above Earth's orbital horizon!
+        float auroraW = max(uNightFactor * (0.12 + 0.88 * uSnowFactor) * (1.0 - uRainFactor) * atmoKeep, uSpaceFactor * 0.30);
         if (auroraW > 0.05) {
           float wave = sin(rd.x * 5.2 + nTex1.b * 3.8 + uTime * 0.16) * 0.5 + 0.5;
-          float curtain = exp(-pow((skyT - 0.36 - wave * 0.14) * 7.2, 2.0)) * smoothstep(0.08, 0.28, skyT);
+          float aElev = mix(skyT, rd.y + 0.48, uSpaceFactor);
+          float curtain = exp(-pow((aElev - mix(0.36, 0.22, uSpaceFactor) - wave * 0.12) * 7.2, 2.0)) * smoothstep(0.04, 0.18, aElev);
           vec3 aCol = mix(vec3(0.14, 0.86, 0.68), vec3(0.46, 0.38, 0.96), wave);
           col += aCol * curtain * (0.55 + 0.45 * nTex1.a) * 0.28 * auroraW;
         }
 
-        // Crisp Crescent Moon + Atmospheric Lunar Halo
-        float moonCos = max(0.0, dot(rd, uMoonDir));
-        vec3 moonShadowDir = normalize(uMoonDir + vec3(0.014, 0.008, 0.0));
+        // Crisp Crescent Moon + Atmospheric Lunar Halo (framed cleanly in upper-right space above Earth's limb!)
+        vec3 effMoonDir = normalize(mix(uMoonDir, vec3(0.32, -0.07, -0.94), uSpaceFactor));
+        float moonCos = max(0.0, dot(rd, effMoonDir));
+        vec3 moonShadowDir = normalize(effMoonDir + vec3(0.015, 0.008, 0.0));
         float shadowCos = max(0.0, dot(rd, moonShadowDir));
-        float moonDisc = smoothstep(0.99918, 0.99946, moonCos);
-        float crescent = moonDisc * (1.0 - smoothstep(0.99926, 0.99950, shadowCos) * 0.88);
+        float moonDisc = smoothstep(0.99912, 0.99944, moonCos);
+        float crescent = moonDisc * (1.0 - smoothstep(0.99924, 0.99950, shadowCos) * 0.86);
         float maria = 0.82 + 0.18 * texture2D(uDetailTex, rd.xy * 18.0).r;
         float lunarHalo = pow(moonCos, 18.0) * 0.11 + pow(moonCos, 130.0) * 0.30;
-        col += vec3(0.94, 0.97, 1.0) * (lunarHalo + crescent * maria * 1.48) * uNightFactor * (1.0 - uRainFactor * 0.85);
+        float moonVis = max(uNightFactor * (1.0 - uRainFactor * 0.85), smoothstep(0.20, 0.90, uSpaceFactor));
+        col += vec3(0.94, 0.97, 1.0) * (lunarHalo + crescent * maria * 1.56) * moonVis;
+      }
+
+      // Photographic 3D Curved Planetary Horizon & Luminous Electric-Blue Rayleigh Limb Glow in Outer Space!
+      if (uSpaceFactor > 0.04) {
+        float planetVis = smoothstep(0.08, 0.86, uSpaceFactor);
+        float pR = 2.6;
+        float pDist = 2.94; // camera-centered planet directly below -> 100% yaw-invariant sweeping orbital horizon!
+        float proj = -rd.y * pDist;
+        if (proj > 0.0) {
+          float d2 = pDist * pDist - proj * proj;
+          // Oblique orbital sunlight direction that yields luminous crescent + terminator across day & night!
+          vec3 orbSun = normalize(mix(vec3(0.58, 0.52, -0.62), vec3(uSunDir.x * 0.9, max(0.22, uSunDir.y + 0.38), uSunDir.z * 0.85), 0.45));
+          if (d2 < pR * pR) {
+            float tHit = proj - sqrt(max(0.0, pR * pR - d2));
+            vec3 pN = normalize(rd * tHit - vec3(0.0, -pDist, 0.0));
+            float lon = atan(pN.x, pN.z) * 0.36 + uTime * 0.0028;
+            float lat = asin(clamp(pN.y, -1.0, 1.0)) * 0.72;
+            vec2 eUv = vec2(lon, lat);
+
+            vec4 eN1 = texture2D(uDetailTex, eUv * 0.85 + vec2(0.18, 0.31));
+            vec4 eN2 = texture2D(uDetailTex, eUv * 2.15 - vec2(0.41, 0.12));
+            vec4 eN3 = texture2D(uDetailTex, eUv * 4.60 + vec2(uTime * 0.004, -0.18));
+
+            float landMask = smoothstep(0.51, 0.62, eN1.r * 0.66 + eN2.g * 0.34);
+            vec3 oceanCol = mix(vec3(0.018, 0.085, 0.26), vec3(0.038, 0.19, 0.42), eN2.b);
+            vec3 landCol = mix(vec3(0.08, 0.24, 0.16), vec3(0.32, 0.28, 0.18), smoothstep(0.35, 0.78, eN2.a));
+            vec3 surfCol = mix(oceanCol, landCol, landMask);
+
+            // Swirling orbital weather cloud bands drifting over oceans & continents
+            float cSwirl = texture2D(uDetailTex, vec2(eUv.x * 1.45 + eN1.g * 0.35 + uTime * 0.0038, eUv.y * 2.25 + eN1.r * 0.25)).r;
+            float cloudBand = smoothstep(0.42, 0.76, cSwirl * 0.62 + eN3.a * 0.38);
+            surfCol = mix(surfCol, vec3(0.92, 0.96, 1.0), cloudBand * 0.78);
+
+            float pDiff = smoothstep(-0.18, 0.65, dot(pN, orbSun));
+            float nightFactorP = (1.0 - pDiff) * (0.45 + 0.55 * uNightFactor);
+            vec3 pLit = surfCol * (0.045 + pDiff * 1.24);
+            // Warm sunset amber tint hugging the orbital day/night terminator!
+            float termBand = exp(-pow((dot(pN, orbSun) - 0.04) * 5.2, 2.0));
+            pLit += vec3(0.88, 0.42, 0.18) * termBand * (0.18 + 0.22 * uTwilightFactor);
+            // Delicate golden-amber city light clusters glowing along night coastlines
+            float cityMask = smoothstep(0.68, 0.88, eN3.g * eN2.r * 1.45) * landMask * (1.0 - cloudBand * 0.75) * nightFactorP;
+            pLit += vec3(1.0, 0.76, 0.38) * cityMask * 0.95;
+
+            // Iconic luminous electric-cerulean Rayleigh atmospheric scattering rim along the curved horizon!
+            float limbFresnel = pow(1.0 - max(0.0, dot(pN, -rd)), 2.55);
+            vec3 limbCol = mix(vec3(0.14, 0.54, 1.0), vec3(0.68, 0.92, 1.0), limbFresnel);
+            pLit = mix(pLit, limbCol * (0.85 + 0.75 * pDiff), clamp(limbFresnel * 0.94, 0.0, 0.96));
+            col = mix(col, pLit, planetVis);
+          } else {
+            // Outer atmospheric sapphire-cyan halo radiating smoothly into deep space above the curved horizon!
+            float limbDist = sqrt(max(0.0, d2)) - pR;
+            float haloTight = exp(-max(0.0, limbDist) * 16.5) * 1.15;
+            float haloSoft = exp(-max(0.0, limbDist) * 4.8) * 0.32;
+            vec3 haloCol = mix(vec3(0.12, 0.48, 0.98), vec3(0.64, 0.90, 1.0), clamp(haloTight, 0.0, 1.0));
+            col += haloCol * (haloTight + haloSoft) * planetVis;
+          }
+        }
+      }
+
+      // Deep cyan-teal underwater enclosure when submerged below y = 0
+      if (uUnderwaterFactor > 0.01) {
+        vec3 uwDome = mix(uUnderWaterFogCol * 0.62, uUnderWaterFogCol * 1.12, smoothstep(-0.35, 0.45, rd.y));
+        col = mix(col, uwDome, uUnderwaterFactor * smoothstep(0.32, -0.05, rd.y));
+      }
+
+      // Soft luminous Cloud Veil mist when piercing through the cloud layer (alt ~ 0.48)
+      if (uCloudVeil > 0.005) {
+        vec3 veilCol = mix(vec3(0.12, 0.18, 0.32), mix(uHorizonCol, vec3(0.96, 0.98, 1.0), 0.55), uDayFactor + uTwilightFactor * 0.75);
+        col = mix(col, veilCol, clamp(uCloudVeil, 0.0, 0.62));
       }
 
       // Unified ACES Filmic tone mapping
@@ -1043,6 +1148,9 @@
     uniform vec3 uLampPos;
     uniform vec3 uPavLampPos;
     uniform float uClipBelowWater;
+    uniform float uUnderwaterFactor;
+    uniform float uSpaceFactor;
+    uniform vec3 uUnderWaterFogCol;
 
     vec3 seasonalMix(vec3 spr, vec3 sum, vec3 aut, vec3 win, float s) {
       float w0 = max(0.0, 1.0 - abs(s - 0.0));
@@ -1196,6 +1304,30 @@
 
       vec3 finalCol = mix(lit, uHorizonCol, totalFog);
 
+      // 5b. Underwater Lakebed Caustics & Beer-Lambert Cyan-Teal Depth Fog (zero cost when above water!)
+      if (uUnderwaterFactor > 0.01 && vWorldPos.y < 0.25) {
+        float subMask = smoothstep(0.25, -0.35, vWorldPos.y) * uUnderwaterFactor;
+        vec3 bedAlbedo = mix(vec3(0.06, 0.16, 0.19), vec3(0.22, 0.31, 0.29), detMid.r * 0.55 + detFine.a * 0.45);
+        bedAlbedo = mix(bedAlbedo, vec3(0.11, 0.24, 0.20), smoothstep(0.45, 0.80, detMacro.g) * 0.45);
+        float c1 = texture2D(uDetailTex, vWorldPos.xz * 0.11 + vec2(uTime * 0.028, -uTime * 0.022)).g;
+        float c2 = texture2D(uDetailTex, vWorldPos.xz * 0.15 - vec2(uTime * 0.024, uTime * 0.031)).a;
+        float caust = pow(clamp(1.0 - abs(c1 - c2) * 3.6, 0.0, 1.0), 2.6);
+        float depthAtten = exp(min(0.0, vWorldPos.y) * 0.075);
+        vec3 sunWaterTint = mix(vec3(0.26, 0.88, 0.92), uSunCol, 0.35);
+        float uwLightStr = (0.35 + 0.85 * uDayFactor + 0.45 * uTwilightFactor) * (1.0 - uRainFactor * 0.60);
+        vec3 uwLit = bedAlbedo * (0.28 + 0.72 * hemi) * mix(vec3(0.06, 0.20, 0.28), vec3(0.48, 0.84, 0.92), depthAtten) * (0.45 + 0.55 * uwLightStr);
+        uwLit += sunWaterTint * caust * depthAtten * 0.62 * uwLightStr * max(0.25, bumpN.y);
+        float uwFog = clamp(1.0 - exp(-dist * 0.036), 0.0, 0.96);
+        vec3 uwCol = mix(uwLit, uUnderWaterFogCol, uwFog);
+        finalCol = mix(finalCol, uwCol, subMask);
+      }
+
+      // Smooth fade into high-altitude atmospheric haze when soaring into outer space
+      if (uSpaceFactor > 0.15) {
+        float spaceFade = smoothstep(0.15, 0.72, uSpaceFactor);
+        finalCol = mix(finalCol, mix(uHorizonCol, vec3(0.12, 0.36, 0.68), 0.55), spaceFade * 0.85);
+      }
+
       // Unified ACES Filmic tone mapping
       finalCol = (finalCol * (2.51 * finalCol + 0.03)) / (finalCol * (2.43 * finalCol + 0.59) + 0.14);
       gl_FragColor = vec4(clamp(finalCol, 0.0, 1.0), 1.0);
@@ -1275,6 +1407,9 @@
     uniform vec3 uLampPos;
     uniform vec3 uPavLampPos;
     uniform float uClipBelowWater;
+    uniform float uUnderwaterFactor;
+    uniform float uSpaceFactor;
+    uniform vec3 uUnderWaterFogCol;
 
     vec3 seasonalMix(vec3 spr, vec3 sum, vec3 aut, vec3 win, float s) {
       float w0 = max(0.0, 1.0 - abs(s - 0.0));
@@ -1432,6 +1567,9 @@
     uniform vec3 uLampPos;
     uniform vec3 uPavLampPos;
     uniform float uClipBelowWater;
+    uniform float uUnderwaterFactor;
+    uniform float uSpaceFactor;
+    uniform vec3 uUnderWaterFogCol;
 
     void main() {
       if (uClipBelowWater > 0.5 && vWorldPos.y < -0.05) discard;
@@ -1518,6 +1656,18 @@
       float valleyMist = exp(-max(0.0, vWorldPos.y - 1.2) * 0.16) * smoothstep(72.0, 148.0, dist) * (0.14 + 0.36 * uRainFactor + 0.16 * uTwilightFactor + 0.34 * uFogFactor);
       float totalFog = clamp(aerialFog + valleyMist * (1.0 - aerialFog * 0.65), 0.0, mix(0.66, 0.50, uRainFactor));
       vec3 finalCol = mix(lit, uHorizonCol, totalFog);
+
+      // Authentic underwater Beer-Lambert absorption on submerged pier pilings & lakebed granite boulders
+      if (uUnderwaterFactor > 0.01 && vWorldPos.y < 0.20) {
+        float subM = smoothstep(0.20, -0.30, vWorldPos.y) * uUnderwaterFactor;
+        float c1 = texture2D(uDetailTex, vWorldPos.xz * 0.13 + vec2(uTime * 0.028, -uTime * 0.022)).g;
+        float c2 = texture2D(uDetailTex, vWorldPos.xz * 0.17 - vec2(uTime * 0.024, uTime * 0.031)).a;
+        float caust = pow(clamp(1.0 - abs(c1 - c2) * 3.6, 0.0, 1.0), 2.5) * exp(min(0.0, vWorldPos.y) * 0.08);
+        vec3 uwObj = albedo * mix(vec3(0.08, 0.24, 0.30), vec3(0.36, 0.72, 0.78), clamp(0.35 + 0.65 * N.y, 0.0, 1.0)) * (0.42 + 0.58 * uDayFactor);
+        uwObj += mix(vec3(0.28, 0.90, 0.94), uHorizonCol, 0.25) * caust * 0.45 * max(0.15, N.y) * (0.35 + 0.65 * uDayFactor);
+        float uwF = clamp(1.0 - exp(-dist * 0.036), 0.0, 0.96);
+        finalCol = mix(finalCol, mix(uwObj, uUnderWaterFogCol, uwF), subM);
+      }
 
       finalCol = (finalCol * (2.51 * finalCol + 0.03)) / (finalCol * (2.43 * finalCol + 0.59) + 0.14);
       gl_FragColor = vec4(clamp(finalCol, 0.0, 1.0), 1.0);
@@ -1614,6 +1764,8 @@
     uniform vec3 uBoatPos;
     uniform vec3 uPierPos;
     uniform vec4 uRipples[6];
+    uniform float uUnderwaterFactor;
+    uniform vec3 uUnderWaterFogCol;
 
     float hash12(vec2 p) {
       vec3 p3 = fract(vec3(p.xyx) * 0.1031);
@@ -1702,6 +1854,45 @@
       }
 
       vec3 waterN = normalize(vec3(-grad.x, 1.0, -grad.y));
+
+      // Dual-Mode Underwater Ceiling Optics: Snell's Window Refracted Sky + Overhead Rowboat/Pier Silhouette + Total Internal Reflection!
+      if (!gl_FrontFacing) {
+        float upDot = clamp(dot(-V, waterN), 0.0, 1.0);
+        float snellEdge = smoothstep(0.15, 0.54, upDot + (wTex1.b - 0.5) * 0.18 + (wTex2.a - 0.5) * 0.10);
+        vec3 refDir = normalize(vec3(-V.x * 1.15 + waterN.x * 0.65, max(0.08, -V.y * 0.88), -V.z * 1.15 + waterN.z * 0.65));
+        vec3 activeLightUw = uNightFactor > 0.55 ? uMoonDir : uSunDir;
+        vec3 skyRef = mix(uHorizonCol, mix(uWaterCol * 1.45, vec3(0.44, 0.84, 0.98), 0.55), smoothstep(0.06, 0.55, refDir.y));
+        skyRef = mix(skyRef, vec3(0.08, 0.22, 0.38), uNightFactor * 0.72);
+        float sunDiscUw = pow(max(0.0, dot(refDir, activeLightUw)), 16.0) * 1.35 + pow(max(0.0, dot(refDir, activeLightUw)), 84.0) * 2.2;
+        float lightVisUw = clamp(activeLightUw.y * 3.0 + 0.25, 0.0, 1.0) * (1.0 - uRainFactor * 0.80);
+        skyRef += (uNightFactor > 0.55 ? vec3(0.76, 0.88, 1.0) : uSunCol) * sunDiscUw * lightVisUw;
+
+        // Rippling total-internal-reflection liquid turquoise mirror outside Snell's Window
+        vec3 tirCol = mix(uUnderWaterFogCol * 0.78, vec3(0.06, 0.44, 0.54), (0.45 + 0.55 * wTex2.a) * (1.0 - uNightFactor * 0.65));
+        float waveShimmer = smoothstep(0.54, 0.88, wTex1.b * 0.55 + wTex3.a * 0.45) * 0.34;
+        tirCol += mix(vec3(0.28, 0.86, 0.92), uSunCol, 0.32) * waveShimmer * (0.45 + 0.55 * uDayFactor);
+
+        vec3 uwCeiling = mix(tirCol, skyRef, snellEdge);
+        // Glowing Snell's Window caustic ring transition
+        float snellRim = snellEdge * (1.0 - snellEdge) * 4.0;
+        uwCeiling += vec3(0.45, 0.94, 0.98) * snellRim * (0.28 + 0.34 * uDayFactor);
+
+        // Overhead wooden rowboat hull & pier shadow silhouette visible through the glowing surface ceiling!
+        vec2 bRelU = vWorldPos.xz - uBoatPos.xz;
+        vec2 bLocU = vec2(bRelU.x * 0.9553 - bRelU.y * 0.2955, bRelU.x * 0.2955 + bRelU.y * 0.9553);
+        float boatSil = exp(-pow(bLocU.x / 0.92, 2.0) - pow(bLocU.y / 2.15, 2.0));
+        vec2 pRelU = vWorldPos.xz - uPierPos.xz;
+        vec2 pLocU = vec2(pRelU.x * 0.8473 - pRelU.y * 0.5312, pRelU.x * 0.5312 + pRelU.y * 0.8473);
+        float pierSil = (1.0 - smoothstep(1.15, 1.9, abs(pLocU.x))) * smoothstep(2.6, 1.4, pLocU.y) * smoothstep(-11.4, -9.8, pLocU.y);
+        float overheadSil = clamp(boatSil * 0.76 + pierSil * 0.62, 0.0, 0.78);
+        uwCeiling *= (1.0 - overheadSil);
+
+        float uwDistFog = clamp(1.0 - exp(-dist * 0.026), 0.0, 0.94);
+        vec3 finalUw = mix(uwCeiling, uUnderWaterFogCol, uwDistFog);
+        finalUw = (finalUw * (2.51 * finalUw + 0.03)) / (finalUw * (2.43 * finalUw + 0.59) + 0.14);
+        gl_FragColor = vec4(clamp(finalUw, 0.0, 1.0), smoothstep(0.0, 0.16, vDepth));
+        return;
+      }
 
       // Project into 1024x1024 4x MSAA Planar Reflection RenderTarget with optical anisotropic vertical stretching & soft far-lake shimmer!
       vec2 reflUv = (vReflectClip.xy / max(0.001, vReflectClip.w)) * 0.5 + 0.5;
@@ -1933,12 +2124,15 @@
     uniform float uPixelRatio;
     varying vec3 vColor;
     varying float vAlpha;
+    varying vec3 vStarDir;
 
     void main() {
       vColor = aColor;
       vAlpha = 0.55 + 0.45 * sin(uTime * 1.9 + aPhase);
-      vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
-      gl_PointSize = aSize * uPixelRatio * (380.0 / max(40.0, -mvPos.z));
+      vec4 wp = modelMatrix * vec4(position, 1.0);
+      vStarDir = normalize(wp.xyz - cameraPosition);
+      vec4 mvPos = viewMatrix * wp;
+      gl_PointSize = aSize * uPixelRatio * (680.0 / max(60.0, -mvPos.z));
       gl_Position = projectionMatrix * mvPos;
     }
   `
@@ -1947,9 +2141,14 @@
     precision highp float;
     varying vec3 vColor;
     varying float vAlpha;
+    varying vec3 vStarDir;
     uniform float uStarVis;
+    uniform float uSpaceFactor;
 
     void main() {
+      // Mask stars cleanly behind the curved Earth sphere in space & below horizon at lakeside!
+      float minElev = mix(0.015, -0.45, uSpaceFactor);
+      if (vStarDir.y < minElev) discard;
       float d = length(gl_PointCoord - vec2(0.5));
       if (d > 0.5) discard;
       float core = smoothstep(0.28, 0.02, d);
@@ -2107,6 +2306,9 @@
     uniform vec3 uLampPos;
     uniform vec3 uPavLampPos;
     uniform float uClipBelowWater;
+    uniform float uUnderwaterFactor;
+    uniform float uSpaceFactor;
+    uniform vec3 uUnderWaterFogCol;
 
     void main() {
       if (uClipBelowWater > 0.5 || uLeafVis < 0.05) discard;
@@ -2124,6 +2326,317 @@
       lit += vec3(1.0, 0.66, 0.28) * (1.0 / (1.0 + dPav * dPav * 0.06)) * 0.7 * uLampGlow;
       lit = (lit * (2.51 * lit + 0.03)) / (lit * (2.43 * lit + 0.59) + 0.14);
       gl_FragColor = vec4(clamp(lit, 0.0, 1.0), smoothstep(0.92, 0.68, leafShape) * uLeafVis);
+    }
+  `
+
+  // ==========================================================================
+  // Four-Realm Vertical World Shaders: Underwater (Fish/Kelp/Bubbles), Cloud Sea, Space Dust
+  // (Every fragment shader strictly declares precision highp float!)
+  // ==========================================================================
+  const FISH3D_VERT = `
+    attribute float aBodyU; // 0 = nose, 1 = tail tip
+    uniform float uTime;
+    uniform float uSwimSpeed;
+    uniform float uSwimPhase;
+    varying vec3 vWorldPos;
+    varying vec3 vWorldNormal;
+    varying float vBodyU;
+    varying vec3 vLocalPos;
+
+    void main() {
+      vBodyU = aBodyU;
+      vLocalPos = position;
+      vec3 pos = position;
+      float wave = sin(uTime * uSwimSpeed - aBodyU * 5.2 + uSwimPhase);
+      pos.x += wave * (0.04 + 0.24 * aBodyU * aBodyU);
+      vec4 wp = modelMatrix * vec4(pos, 1.0);
+      vWorldPos = wp.xyz;
+      vWorldNormal = normalize(mat3(modelMatrix) * normal);
+      gl_Position = projectionMatrix * viewMatrix * wp;
+    }
+  `
+
+  const FISH3D_FRAG = `
+    precision highp float;
+    varying vec3 vWorldPos;
+    varying vec3 vWorldNormal;
+    varying float vBodyU;
+    varying vec3 vLocalPos;
+
+    uniform sampler2D uDetailTex;
+    uniform float uTime;
+    uniform float uDayFactor;
+    uniform float uNightFactor;
+    uniform float uFishTone;
+    uniform vec3 uSunCol;
+    uniform vec3 uUnderWaterFogCol;
+
+    void main() {
+      vec3 N = normalize(vWorldNormal);
+      vec3 V = normalize(cameraPosition - vWorldPos);
+      // 3 authentic lake fish / koi colorways: vermilion-pearl Kohaku koi, golden Yamabuki koi, silver-jade trout
+      float spot = texture2D(uDetailTex, vec2(vBodyU * 2.4 + uFishTone * 3.1, vLocalPos.y * 3.0 + uFishTone)).r;
+      vec3 fishCol;
+      if (uFishTone < 0.36) {
+        vec3 pearl = vec3(0.94, 0.91, 0.86);
+        vec3 vermilion = vec3(0.92, 0.26, 0.14);
+        fishCol = mix(pearl, vermilion, smoothstep(0.42, 0.62, spot) * smoothstep(0.92, 0.18, vBodyU));
+      } else if (uFishTone < 0.70) {
+        fishCol = mix(vec3(0.96, 0.64, 0.18), vec3(0.98, 0.86, 0.44), smoothstep(0.25, 0.78, spot));
+      } else {
+        fishCol = mix(vec3(0.18, 0.42, 0.48), vec3(0.76, 0.88, 0.90), smoothstep(-0.08, 0.12, -vLocalPos.y));
+      }
+      // Subtle translucent fin lighten toward tail tip
+      fishCol = mix(fishCol, vec3(0.88, 0.94, 0.96), smoothstep(0.76, 1.0, vBodyU) * 0.36);
+
+      float topLit = clamp(0.32 + 0.68 * N.y, 0.0, 1.0);
+      float rim = pow(1.0 - max(0.0, dot(N, V)), 2.4);
+      float c1 = texture2D(uDetailTex, vWorldPos.xz * 0.16 + vec2(uTime * 0.032, -uTime * 0.025)).g;
+      float c2 = texture2D(uDetailTex, vWorldPos.xz * 0.20 - vec2(uTime * 0.024, uTime * 0.030)).a;
+      float caust = pow(clamp(1.0 - abs(c1 - c2) * 3.6, 0.0, 1.0), 2.5);
+      float ambLvl = 0.38 + 0.62 * uDayFactor * (1.0 - uNightFactor * 0.55);
+
+      vec3 lit = fishCol * (vec3(0.18, 0.46, 0.56) * 0.52 + vec3(0.72, 0.94, 0.98) * topLit * 0.82) * ambLvl;
+      lit += mix(vec3(0.45, 0.96, 1.0), uSunCol, 0.32) * (caust * 0.42 * max(0.0, N.y) + rim * 0.32) * ambLvl;
+
+      float dist = length(vWorldPos - cameraPosition);
+      float uwFog = clamp(1.0 - exp(-dist * 0.036), 0.0, 0.94);
+      vec3 finalCol = mix(lit, uUnderWaterFogCol, uwFog);
+      finalCol = (finalCol * (2.51 * finalCol + 0.03)) / (finalCol * (2.43 * finalCol + 0.59) + 0.14);
+      gl_FragColor = vec4(clamp(finalCol, 0.0, 1.0), 1.0);
+    }
+  `
+
+  const KELP_VERT = `
+    attribute float aKelpH; // 0 = lakebed root, 1 = frond tip
+    attribute float aPhase;
+    attribute float aTone;
+    uniform float uTime;
+    uniform float uWindSpeed;
+    varying float vKelpH;
+    varying float vTone;
+    varying vec3 vWorldPos;
+
+    void main() {
+      vKelpH = aKelpH;
+      vTone = aTone;
+      vec3 pos = position;
+      float flex = aKelpH * aKelpH;
+      float drift = sin(uTime * 0.92 + aPhase + aKelpH * 2.6) * 0.55 + cos(uTime * 1.48 + aPhase * 1.4 - aKelpH * 1.8) * 0.24;
+      pos.x += drift * flex * (0.75 + 0.25 * uWindSpeed);
+      pos.z += cos(uTime * 0.78 + aPhase * 0.9 + aKelpH * 2.1) * 0.34 * flex;
+      vec4 wp = modelMatrix * instanceMatrix * vec4(pos, 1.0);
+      vWorldPos = wp.xyz;
+      gl_Position = projectionMatrix * viewMatrix * wp;
+    }
+  `
+
+  const KELP_FRAG = `
+    precision highp float;
+    varying float vKelpH;
+    varying float vTone;
+    varying vec3 vWorldPos;
+    uniform sampler2D uDetailTex;
+    uniform float uTime;
+    uniform float uDayFactor;
+    uniform float uNightFactor;
+    uniform vec3 uUnderWaterFogCol;
+
+    void main() {
+      vec3 rootCol = mix(vec3(0.03, 0.15, 0.13), vec3(0.05, 0.20, 0.16), vTone);
+      vec3 tipCol = mix(vec3(0.09, 0.44, 0.32), vec3(0.18, 0.56, 0.38), vTone);
+      vec3 col = mix(rootCol, tipCol, smoothstep(0.0, 0.92, vKelpH));
+
+      float c1 = texture2D(uDetailTex, vWorldPos.xz * 0.14 + vec2(uTime * 0.028, -uTime * 0.022)).g;
+      float c2 = texture2D(uDetailTex, vWorldPos.xz * 0.18 - vec2(uTime * 0.022, uTime * 0.029)).a;
+      float caust = pow(clamp(1.0 - abs(c1 - c2) * 3.5, 0.0, 1.0), 2.5);
+      float depthLight = exp(min(0.0, vWorldPos.y) * 0.075);
+      float ambLvl = 0.32 + 0.68 * uDayFactor * (1.0 - uNightFactor * 0.55);
+
+      // Backlit underwater subsurface emerald translucency toward the sunlit tips!
+      vec3 lit = col * (0.45 + 0.65 * vKelpH) * (0.42 + 0.58 * depthLight) * ambLvl;
+      lit += vec3(0.24, 0.78, 0.66) * (vKelpH * 0.26 + caust * 0.38 * depthLight) * ambLvl;
+
+      float dist = length(vWorldPos - cameraPosition);
+      float uwFog = clamp(1.0 - exp(-dist * 0.036), 0.0, 0.95);
+      vec3 finalCol = mix(lit, uUnderWaterFogCol, uwFog);
+      finalCol = (finalCol * (2.51 * finalCol + 0.03)) / (finalCol * (2.43 * finalCol + 0.59) + 0.14);
+      gl_FragColor = vec4(clamp(finalCol, 0.0, 1.0), 0.94);
+    }
+  `
+
+  const BUBBLE3D_VERT = `
+    attribute float aPhase;
+    attribute float aSpeed;
+    attribute float aSize;
+    uniform float uTime;
+    uniform float uPixelRatio;
+    varying float vFade;
+
+    void main() {
+      vec3 p = position;
+      float cycle = fract(aPhase + uTime * aSpeed);
+      p.y = mix(-14.2, -0.25, cycle);
+      p.x += sin(uTime * 1.45 + aPhase * 18.0 + cycle * 9.0) * 0.52;
+      p.z += cos(uTime * 1.22 + aPhase * 14.0 + cycle * 7.5) * 0.45;
+      vFade = smoothstep(0.0, 0.10, cycle) * smoothstep(1.0, 0.88, cycle);
+      vec4 mvPos = modelViewMatrix * vec4(p, 1.0);
+      gl_PointSize = clamp(aSize * uPixelRatio * (110.0 / max(4.0, -mvPos.z)), 2.5, 22.0);
+      gl_Position = projectionMatrix * mvPos;
+    }
+  `
+
+  const BUBBLE3D_FRAG = `
+    precision highp float;
+    varying float vFade;
+    uniform float uUnderwaterFactor;
+    uniform float uDayFactor;
+
+    void main() {
+      if (uUnderwaterFactor < 0.05) discard;
+      vec2 p = (gl_PointCoord - vec2(0.5)) * 2.0;
+      float r = length(p);
+      if (r > 1.0) discard;
+      // Glossy hollow pearl-water Fresnel rim + crisp top-left specular catchlight!
+      float rim = pow(clamp(r, 0.0, 1.0), 2.4) * smoothstep(1.0, 0.78, r);
+      float glint = exp(-pow(length(p - vec2(-0.32, -0.34)) * 3.8, 2.0));
+      vec3 col = mix(vec3(0.45, 0.86, 0.94), vec3(0.95, 0.99, 1.0), clamp(glint * 0.9 + rim * 0.45, 0.0, 1.0));
+      float a = clamp((rim * 0.55 + glint * 0.85 + 0.08) * vFade * uUnderwaterFactor * (0.58 + 0.42 * uDayFactor), 0.0, 0.92);
+      gl_FragColor = vec4(col, a);
+    }
+  `
+
+  // 3D Volumetric Sea of Clouds (760m x 760m sunlit billowy ocean pierced dramatically by snow-capped alpine peaks!)
+  const CLOUDSEA_VERT = `
+    uniform float uTime;
+    uniform float uWindSpeed;
+    varying vec2 vUv;
+    varying vec3 vWorldPos;
+    varying float vBillow;
+
+    void main() {
+      vUv = uv;
+      vec3 pos = position;
+      float t = uTime * (0.14 + 0.08 * uWindSpeed);
+      float w1 = sin(pos.x * 0.022 + t) * cos(pos.z * 0.020 - t * 0.65);
+      float w2 = sin((pos.x * 0.048 - pos.z * 0.036) + t * 1.35) * 0.55;
+      float w3 = cos((pos.x * 0.085 + pos.z * 0.072) - t * 0.9) * 0.25;
+      float billow = clamp((w1 + w2 + w3) * 0.34 + 0.52, 0.0, 1.0);
+      pos.y += billow * 11.5;
+      vBillow = billow;
+      vec4 wp = modelMatrix * vec4(pos, 1.0);
+      vWorldPos = wp.xyz;
+      gl_Position = projectionMatrix * viewMatrix * wp;
+    }
+  `
+
+  const CLOUDSEA_FRAG = `
+    precision highp float;
+    varying vec2 vUv;
+    varying vec3 vWorldPos;
+    varying float vBillow;
+
+    uniform sampler2D uDetailTex;
+    uniform float uTime;
+    uniform float uWindSpeed;
+    uniform float uDayFactor;
+    uniform float uTwilightFactor;
+    uniform float uNightFactor;
+    uniform float uRainFactor;
+    uniform float uCloudSeaFactor;
+    uniform float uSpaceFactor;
+    uniform vec3 uSunDir;
+    uniform vec3 uSunCol;
+    uniform vec3 uHorizonCol;
+    uniform vec3 uMidSkyCol;
+
+    void main() {
+      float vis = uCloudSeaFactor * (1.0 - smoothstep(0.24, 0.78, uSpaceFactor));
+      if (vis < 0.01) discard;
+
+      vec2 drift = vec2(uTime * (0.0045 + 0.003 * uWindSpeed), -uTime * 0.0022);
+      vec2 uv1 = vWorldPos.xz * 0.0068 + drift;
+      vec2 uv2 = vWorldPos.xz * 0.0175 - drift * 1.4 + vec2(0.37, 0.21);
+      vec2 uv3 = vWorldPos.xz * 0.042 + drift * 2.1;
+
+      float n1 = texture2D(uDetailTex, uv1).r;
+      float n2 = texture2D(uDetailTex, uv2).g;
+      float n3 = texture2D(uDetailTex, uv3).a;
+      float fbm = n1 * 0.52 + n2 * 0.32 + n3 * 0.16;
+
+      // Directional self-shadowing across billowing cumulus cloud tops!
+      vec2 sunOff = normalize(uSunDir.xz + vec2(0.0001)) * 0.036;
+      float occ = texture2D(uDetailTex, uv1 + sunOff).r * 0.65 + texture2D(uDetailTex, uv2 + sunOff * 1.6).g * 0.35;
+      float crest = clamp(vBillow * 0.54 + fbm * 0.64 - 0.14, 0.0, 1.0);
+      float sunLit = clamp((crest * 0.72 + (1.0 - occ) * 0.52) * 1.12 - 0.12, 0.0, 1.0);
+
+      vec3 topLit = mix(vec3(0.08, 0.14, 0.28), vec3(1.10, 1.08, 1.04), uDayFactor);
+      topLit = mix(topLit, vec3(1.24, 0.76, 0.48), uTwilightFactor * 0.94);
+      topLit = mix(topLit, vec3(0.68, 0.76, 0.82), uRainFactor * 0.70);
+
+      vec3 valleyShade = mix(vec3(0.02, 0.045, 0.11), mix(uMidSkyCol, vec3(0.46, 0.60, 0.82), 0.58), uDayFactor);
+      valleyShade = mix(valleyShade, vec3(0.32, 0.22, 0.48), uTwilightFactor * 0.90);
+      valleyShade = mix(valleyShade, vec3(0.30, 0.40, 0.48), uRainFactor * 0.75);
+
+      vec3 col = mix(valleyShade, topLit, smoothstep(0.14, 0.88, sunLit));
+
+      // Forward-scattered golden/silver sunlight glow skimming across cloud billows
+      vec3 viewDir = normalize(vWorldPos - cameraPosition);
+      float sunVis = clamp(uDayFactor + uTwilightFactor, 0.0, 1.0) * (1.0 - uRainFactor * 0.72);
+      float fwd = pow(max(0.0, dot(viewDir, uSunDir)), 5.0) * (0.45 + 0.55 * crest);
+      col += uSunCol * fwd * (0.52 + 0.58 * uTwilightFactor) * sunVis;
+
+      // Soft horizon atmospheric blend & radial disc feather so the cloud sea feels boundless!
+      float radial = length((vUv - vec2(0.5)) * 2.0);
+      float edgeFade = 1.0 - smoothstep(0.62, 0.98, radial);
+      float holeDensity = smoothstep(0.16, 0.54, fbm * 0.72 + vBillow * 0.42);
+      float dist = length(vWorldPos - cameraPosition);
+      col = mix(col, uHorizonCol, smoothstep(140.0, 380.0, dist) * 0.62);
+
+      col = (col * (2.51 * col + 0.03)) / (col * (2.43 * col + 0.59) + 0.14);
+      float alpha = clamp(holeDensity * edgeFade * vis * 0.94, 0.0, 0.95);
+      if (alpha < 0.01) discard;
+      gl_FragColor = vec4(clamp(col, 0.0, 1.0), alpha);
+    }
+  `
+
+  // 3D Orbital Stardust Motes (gentle parallax celestial dust drifting weightlessly around the orbital camera!)
+  const SPACEDUST_VERT = `
+    attribute float aPhase;
+    attribute float aSize;
+    attribute vec3 aColor;
+    uniform float uTime;
+    uniform float uPixelRatio;
+    varying vec3 vColor;
+    varying float vTwinkle;
+
+    void main() {
+      vColor = aColor;
+      vec3 p = position;
+      p.x += sin(uTime * 0.18 + aPhase) * 3.8;
+      p.y += cos(uTime * 0.15 + aPhase * 1.3) * 2.6;
+      p.z += sin(uTime * 0.14 + aPhase * 0.7) * 3.2;
+      vTwinkle = 0.45 + 0.55 * sin(uTime * 1.6 + aPhase * 3.0);
+      vec4 mvPos = modelViewMatrix * vec4(p, 1.0);
+      gl_PointSize = clamp(aSize * uPixelRatio * (180.0 / max(18.0, -mvPos.z)), 1.8, 12.0);
+      gl_Position = projectionMatrix * mvPos;
+    }
+  `
+
+  const SPACEDUST_FRAG = `
+    precision highp float;
+    varying vec3 vColor;
+    varying float vTwinkle;
+    uniform float uSpaceFactor;
+
+    void main() {
+      float vis = smoothstep(0.18, 0.85, uSpaceFactor);
+      if (vis < 0.02) discard;
+      float d = length(gl_PointCoord - vec2(0.5));
+      if (d > 0.5) discard;
+      float core = smoothstep(0.24, 0.0, d);
+      float halo = smoothstep(0.50, 0.06, d) * 0.55;
+      gl_FragColor = vec4(vColor, (core + halo) * vTwinkle * vis * 0.88);
     }
   `
 
@@ -2311,6 +2824,116 @@
       parts.push(extractMeshPart(card, 1, 0.35))
     }
     return mergeTexturedParts(THREE, parts)
+  }
+
+  // Sculpted 3D Fusiform Lake Fish / Japanese Koi (streamlined body + dorsal fin + forked tail + pectoral fins!)
+  const buildFish3DGeometry = THREE => {
+    const segs = 10
+    const len = 1.18
+    const positions = []
+    const bodyUs = []
+    const indices = []
+
+    // Cross-section rings along Z (-0.5*len nose -> +0.5*len tail)
+    const ringPts = 6 // top, upper-right, lower-right, bottom, lower-left, upper-left
+    for (let i = 0; i <= segs; i += 1) {
+      const u = i / segs // 0 = nose, 1 = tail tip
+      const z = (u - 0.5) * len
+      let rx, ry
+      if (u < 0.76) {
+        const t = u / 0.76
+        const profile = Math.sin(Math.pow(t, 0.68) * Math.PI)
+        rx = 0.015 + profile * 0.145
+        ry = 0.020 + profile * 0.205
+      } else {
+        // Forked flaring caudal tail fin
+        const t = (u - 0.76) / 0.24
+        rx = 0.018 * (1.0 - t * 0.55)
+        ry = 0.045 + t * 0.22
+      }
+      const pts = [
+        [0, ry, z],
+        [rx * 0.85, ry * 0.45, z],
+        [rx * 0.82, -ry * 0.48, z],
+        [0, -ry * 0.88, z],
+        [-rx * 0.82, -ry * 0.48, z],
+        [-rx * 0.85, ry * 0.45, z]
+      ]
+      for (let k = 0; k < ringPts; k += 1) {
+        positions.push(pts[k][0], pts[k][1], pts[k][2])
+        bodyUs.push(u)
+      }
+    }
+    for (let i = 0; i < segs; i += 1) {
+      for (let k = 0; k < ringPts; k += 1) {
+        const nk = (k + 1) % ringPts
+        const a = i * ringPts + k
+        const b = i * ringPts + nk
+        const c = (i + 1) * ringPts + k
+        const d = (i + 1) * ringPts + nk
+        indices.push(a, c, b, b, c, d)
+      }
+    }
+    // Delicate dorsal fin + sweeping left/right pectoral fins
+    const addFinTri = (p0, u0, p1, u1, p2, u2) => {
+      const base = positions.length / 3
+      positions.push(p0[0], p0[1], p0[2], p1[0], p1[1], p1[2], p2[0], p2[1], p2[2])
+      bodyUs.push(u0, u1, u2)
+      indices.push(base, base + 1, base + 2, base, base + 2, base + 1)
+    }
+    addFinTri([0, 0.17, -0.18], 0.34, [0, 0.34, 0.06], 0.55, [0, 0.12, 0.16], 0.64)
+    addFinTri([0.11, -0.05, -0.22], 0.31, [0.34, -0.13, -0.02], 0.48, [0.10, -0.08, 0.04], 0.53)
+    addFinTri([-0.11, -0.05, -0.22], 0.31, [-0.34, -0.13, -0.02], 0.48, [-0.10, -0.08, 0.04], 0.53)
+
+    const g = new THREE.BufferGeometry()
+    g.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3))
+    g.setAttribute('aBodyU', new THREE.Float32BufferAttribute(bodyUs, 1))
+    g.setIndex(indices)
+    g.computeVertexNormals()
+    return g
+  }
+
+  // Sculpted Underwater Swaying Kelp & Waterweed Ribbon Cluster (3 gently spiraling translucent blades!)
+  const buildKelpClusterGeometry = THREE => {
+    const positions = []
+    const kelpHs = []
+    const indices = []
+    const ribbons = [
+      [0.0, 0.0, 0.0, 4.8, 0.24],
+      [0.24, -0.16, 2.1, 3.7, 0.20],
+      [-0.22, 0.18, 4.3, 4.2, 0.21]
+    ]
+    const segs = 8
+    let vOff = 0
+    for (let r = 0; r < ribbons.length; r += 1) {
+      const [ox, oz, baseAng, h, w0] = ribbons[r]
+      for (let s = 0; s <= segs; s += 1) {
+        const t = s / segs
+        const ang = baseAng + t * 1.45
+        const ca = Math.cos(ang), sa = Math.sin(ang)
+        const halfW = w0 * (1.0 - t * 0.72) * (0.85 + 0.15 * Math.sin(t * 12.0))
+        const cx = ox + Math.sin(t * 3.1 + baseAng) * 0.28 * t
+        const cz = oz + Math.cos(t * 2.7 + baseAng) * 0.24 * t
+        const y = t * h
+        positions.push(cx - sa * halfW, y, cz + ca * halfW)
+        positions.push(cx + sa * halfW, y, cz - ca * halfW)
+        kelpHs.push(t, t)
+      }
+      for (let s = 0; s < segs; s += 1) {
+        const a = vOff + s * 2
+        const b = a + 1
+        const c = a + 2
+        const d = a + 3
+        indices.push(a, b, c, b, d, c)
+      }
+      vOff += (segs + 1) * 2
+    }
+    const g = new THREE.BufferGeometry()
+    g.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3))
+    g.setAttribute('aKelpH', new THREE.Float32BufferAttribute(kelpHs, 1))
+    g.setIndex(indices)
+    g.computeVertexNormals()
+    return g
   }
 
   // Graceful Multi-Blade Tall Lakeside Reed & Sedge Tuft (7 slender naturally arching blades per tuft!)
@@ -2600,13 +3223,13 @@
       group.add(beam)
     }
 
-    const postGeom = new THREE.CylinderGeometry(0.11, 0.125, 3.0, 10)
+    const postGeom = new THREE.CylinderGeometry(0.11, 0.13, 5.4, 10)
     const capGeom = new THREE.CylinderGeometry(0.13, 0.13, 0.07, 10)
     for (let z = 1.6; z >= -10.4; z -= 2.4) {
       for (const side of [-1.06, 1.06]) {
         const topH = z < -9.5 ? 1.18 : 1.02
         const post = new THREE.Mesh(postGeom, woodDarkMat)
-        post.position.set(side, topH - 1.5, z)
+        post.position.set(side, topH - 2.7, z)
         group.add(post)
 
         const cap = new THREE.Mesh(capGeom, ironDarkMat)
@@ -3062,6 +3685,19 @@
   let threeCamera = null
   let reflectionCamera = null
   let reflectionRT = null
+  let valleyGroup = null
+  let underwaterGroup = null
+  let cloudInstanced = null
+  let mistGroup = null
+  let fireflyPoints = null
+  let waterLeafMesh = null
+  let cloudSeaMesh = null
+  let spaceDustPoints = null
+  let spaceDustUniforms = null
+  let bubbleUniforms = null
+  let underwaterRayUniforms = null
+  let underwaterRaysGroup = null
+  let fishSchool3D = []
   let waterMesh = null
   let grassMesh = null
   let starPoints = null
@@ -3106,11 +3742,11 @@
       const mobile = isMobileViewport()
       const aspect = (width || 1) / Math.max(1, height || 1)
       const fov = getResponsiveFov()
-      const camera = new THREE.PerspectiveCamera(fov, aspect, 0.5, 720)
+      const camera = new THREE.PerspectiveCamera(fov, aspect, 0.5, 1800)
       camera.position.set(0, 5.4, 34.0)
       camera.lookAt(0, 4.6, -75.0)
 
-      reflectionCamera = new THREE.PerspectiveCamera(fov, aspect, 0.5, 720)
+      reflectionCamera = new THREE.PerspectiveCamera(fov, aspect, 0.5, 1800)
       const isWebGL2 = Boolean(renderer.capabilities && renderer.capabilities.isWebGL2)
       // Desktop: 1024x1024 4x MSAA planar reflection; Mobile: 512x512 single-sample for cool battery & locked 60 FPS!
       const rtSize = mobile ? 512 : 1024
@@ -3146,6 +3782,10 @@
         uSnowFactor: { value: pal.snowFactor },
         uLampGlow: { value: pal.lampGlow },
         uClipBelowWater: { value: 0.0 },
+        uUnderwaterFactor: { value: 0.0 },
+        uCloudSeaFactor: { value: 0.0 },
+        uSpaceFactor: { value: 0.0 },
+        uCloudVeil: { value: 0.0 },
         uDetailTex: { value: detailTex },
         uArchTex: { value: archTex },
         uLeafTex: { value: leafTex },
@@ -3157,6 +3797,7 @@
         uDirectCol: { value: new THREE.Vector3(...pal.directCol) },
         uAmbientCol: { value: new THREE.Vector3(...pal.ambientCol) },
         uWaterCol: { value: new THREE.Vector3(...pal.waterDeep) },
+        uUnderWaterFogCol: { value: new THREE.Vector3(0.03, 0.22, 0.32) },
         uSunDir: { value: new THREE.Vector3(...pal.sunDir) },
         uMoonDir: { value: new THREE.Vector3(...pal.moonDir) },
         uLampPos: { value: new THREE.Vector3(6.5, 2.3, 11.2) },
@@ -3165,19 +3806,22 @@
         uPierPos: { value: new THREE.Vector3(12.2, 0.0, 20.0) }
       }
 
+      valleyGroup = new THREE.Group()
+      scene.add(valleyGroup)
+
       // Pier, Lantern, Open Rowboat & Unobstructed Lakeside Pavilion
       pierRig = buildPierLanternAndBoat(THREE, sharedUniforms, glowTex)
       sharedUniforms.uLampPos.value.copy(pierRig.lampWorldPos)
       if (pierRig.boatWorldPos) sharedUniforms.uBoatPos.value.copy(pierRig.boatWorldPos)
-      scene.add(pierRig.group)
+      valleyGroup.add(pierRig.group)
 
       pavilionRig = buildDistantPavilion(THREE, sharedUniforms, glowTex)
       sharedUniforms.uPavLampPos.value.copy(pavilionRig.pavLampWorldPos)
-      scene.add(pavilionRig.group)
+      valleyGroup.add(pavilionRig.group)
 
-      // 1. 3D Physical Sky Dome
+      // 1. 3D Physical Sky Dome (880m radius covers lakeside -> cloud sea -> deep outer space seamlessly!)
       const skyDome = new THREE.Mesh(
-        new THREE.SphereGeometry(480, 48, 32),
+        new THREE.SphereGeometry(880, 56, 36),
         new THREE.ShaderMaterial({
           vertexShader: SKY_DOME_VERT,
           fragmentShader: SKY_DOME_FRAG,
@@ -3189,9 +3833,9 @@
       skyDome.renderOrder = 0
       scene.add(skyDome)
 
-      // 2. 3D Celestial Stars with Dense Diagonal Milky Way & Realistic Blackbody Star Colors!
-      const starCount = mobile ? 2000 : 3800
-      const bandStarCount = mobile ? 1050 : 2050
+      // 2. 3D Celestial Stars with Dense Diagonal Milky Way & Realistic Blackbody Star Colors (Night + Outer Space!)
+      const starCount = mobile ? 2200 : 4000
+      const bandStarCount = mobile ? 1020 : 1850
       const sPos = new Float32Array(starCount * 3)
       const sSize = new Float32Array(starCount)
       const sPhase = new Float32Array(starCount)
@@ -3200,22 +3844,22 @@
       for (let i = 0; i < starCount; i += 1) {
         let dirX, dirY, dirZ
         if (i < bandStarCount) {
-          // Concentrate 52% of stars naturally along the tilted Milky Way galactic band across the northern sky!
-          const bandT = (seededRand() - 0.5) * 2.1
-          const scatter = (seededRand() + seededRand() - 1.0) * 0.24
+          // Concentrate 46% of stars along the tilted Milky Way galactic band spanning northern sky + orbital space!
+          const bandT = (seededRand() - 0.5) * 2.2
+          const scatter = (seededRand() + seededRand() - 1.0) * 0.28
           dirX = bandT
-          dirY = clamp(0.34 - bandT * 0.68 + scatter, 0.04, 0.96)
-          dirZ = -Math.sqrt(Math.max(0.08, 1.0 - Math.min(0.92, dirX * dirX * 0.45 + dirY * dirY * 0.65)))
+          dirY = clamp(0.16 - bandT * 0.58 + scatter, -0.44, 0.95)
+          dirZ = -Math.sqrt(Math.max(0.08, 1.0 - Math.min(0.92, dirX * dirX * 0.45 + dirY * dirY * 0.58)))
           const len = Math.hypot(dirX, dirY, dirZ) || 1
           dirX /= len; dirY /= len; dirZ /= len
         } else {
           const theta = seededRand() * Math.PI * 2
-          const phi = Math.acos(0.04 + seededRand() * 0.95)
+          const phi = Math.acos(-0.46 + seededRand() * 1.45)
           dirX = Math.sin(phi) * Math.cos(theta)
           dirY = Math.cos(phi)
           dirZ = Math.sin(phi) * Math.sin(theta)
         }
-        const r = 415
+        const r = 760
         sPos[i * 3] = dirX * r
         sPos[i * 3 + 1] = dirY * r
         sPos[i * 3 + 2] = dirZ * r
@@ -3234,7 +3878,8 @@
       starUniforms = {
         uTime: sharedUniforms.uTime,
         uPixelRatio: { value: bgDpr },
-        uStarVis: { value: 0 }
+        uStarVis: { value: 0 },
+        uSpaceFactor: sharedUniforms.uSpaceFactor
       }
       starPoints = new THREE.Points(
         starGeom,
@@ -3294,10 +3939,10 @@
         transparent: true,
         depthWrite: false
       })
-      const cloudInstanced = new THREE.InstancedMesh(cloudQuad, cloudMat, puffCount)
+      cloudInstanced = new THREE.InstancedMesh(cloudQuad, cloudMat, puffCount)
       cloudInstanced.frustumCulled = false
       cloudInstanced.renderOrder = 2
-      scene.add(cloudInstanced)
+      valleyGroup.add(cloudInstanced)
 
       // 4. 3D Sculpted Alpine Terrain Basin Mesh (High-Definition Chiseled Peaks)
       const terrainMesh = new THREE.Mesh(
@@ -3309,7 +3954,7 @@
         })
       )
       terrainMesh.renderOrder = 3
-      scene.add(terrainMesh)
+      valleyGroup.add(terrainMesh)
 
       // 5. 1,820+ Organic Botanical 3D Trees & Lakeside Shrubs (with guaranteed unobstructed Pavilion sightline!)
       const treeMat = new THREE.ShaderMaterial({
@@ -3386,7 +4031,7 @@
         for (let i = 0; i < count; i += 1) mesh.setMatrixAt(i, matrices[i])
         mesh.instanceMatrix.needsUpdate = true
         mesh.renderOrder = 4
-        scene.add(mesh)
+        valleyGroup.add(mesh)
         return mesh
       }
 
@@ -3476,7 +4121,7 @@
         const rockMesh = new THREE.InstancedMesh(rockGeom, rockMat, rockMatrices.length)
         for (let i = 0; i < rockMatrices.length; i += 1) rockMesh.setMatrixAt(i, rockMatrices[i])
         rockMesh.instanceMatrix.needsUpdate = true
-        scene.add(rockMesh)
+        valleyGroup.add(rockMesh)
       }
 
       // 7. Lush Tall Lakeside Reeds & Meadow Grass Tufts (curated dense foreground coves + scattered shoreline!)
@@ -3527,9 +4172,10 @@
       )
       for (let i = 0; i < grassMatrices.length; i += 1) grassMesh.setMatrixAt(i, grassMatrices[i])
       grassMesh.instanceMatrix.needsUpdate = true
-      scene.add(grassMesh)
+      valleyGroup.add(grassMesh)
 
       // 8. Three-Layer Parallax Alpine Mist Ribbons (Low Pavilion Bay Veil + Mid Pine-Belt Mist + High Glacier Cloud-Veil!)
+      mistGroup = new THREE.Group()
       mistUniforms = Object.assign({}, sharedUniforms, {
         uMistAlpha: { value: 0.16 }
       })
@@ -3550,17 +4196,18 @@
       const mistBay = new THREE.Mesh(new THREE.PlaneGeometry(185, 11), makeMistMat(mistBayUniforms))
       mistBay.position.set(-8, 3.2, -58)
       mistBay.renderOrder = 5
-      scene.add(mistBay)
+      mistGroup.add(mistBay)
 
       const mistPlane1 = new THREE.Mesh(new THREE.PlaneGeometry(330, 24), makeMistMat(mistUniforms))
       mistPlane1.position.set(0, 12.2, -108)
       mistPlane1.renderOrder = 5
-      scene.add(mistPlane1)
+      mistGroup.add(mistPlane1)
 
       const mistPeak = new THREE.Mesh(new THREE.PlaneGeometry(360, 28), makeMistMat(mistPeakUniforms))
       mistPeak.position.set(12, 25.5, -150)
       mistPeak.renderOrder = 5
-      scene.add(mistPeak)
+      mistGroup.add(mistPeak)
+      valleyGroup.add(mistGroup)
 
       // 8b. Volumetric 3D Crepuscular Sunbeams (slanting golden rays across alpine valley at Dawn / Dusk / Autumn!)
       godRayUniforms = Object.assign({}, sharedUniforms, {
@@ -3587,7 +4234,7 @@
         rayMesh.renderOrder = 5
         godRayGroup.add(rayMesh)
       }
-      scene.add(godRayGroup)
+      valleyGroup.add(godRayGroup)
 
       // 8c. Articulated 3D Soaring Alpine Lake Cranes / Birds (gliding above lake + reflected live in mirror water!)
       const buildBird3DGeom = () => {
@@ -3630,7 +4277,7 @@
         const sc = 0.58 + seededRand() * 0.36
         bMesh.scale.set(sc, sc, sc)
         bMesh.renderOrder = 5
-        scene.add(bMesh)
+        valleyGroup.add(bMesh)
         birdFlock3D.push({
           mesh: bMesh,
           cx: -8 + (seededRand() - 0.5) * 26,
@@ -3680,7 +4327,7 @@
         uPixelRatio: { value: bgDpr },
         uFireflyVis: { value: 0.0 }
       })
-      const fireflyPoints = new THREE.Points(
+      fireflyPoints = new THREE.Points(
         ffGeom,
         new THREE.ShaderMaterial({
           vertexShader: FIREFLY3D_VERT,
@@ -3692,7 +4339,7 @@
         })
       )
       fireflyPoints.renderOrder = 7
-      scene.add(fireflyPoints)
+      valleyGroup.add(fireflyPoints)
 
       // 8e. 3D Floating Seasonal Petals / Maple Leaves drifting directly on the calm lake water!
       const wlCount = mobile ? 26 : 46
@@ -3723,7 +4370,7 @@
         waterLeafUniforms = Object.assign({}, sharedUniforms, {
           uLeafVis: { value: 0.8 }
         })
-        const waterLeafMesh = new THREE.InstancedMesh(
+        waterLeafMesh = new THREE.InstancedMesh(
           wlGeom,
           new THREE.ShaderMaterial({
             vertexShader: WATERLEAF_VERT,
@@ -3737,10 +4384,10 @@
         for (let i = 0; i < wlMatrices.length; i += 1) waterLeafMesh.setMatrixAt(i, wlMatrices[i])
         waterLeafMesh.instanceMatrix.needsUpdate = true
         waterLeafMesh.renderOrder = 7
-        scene.add(waterLeafMesh)
+        valleyGroup.add(waterLeafMesh)
       }
 
-      // 9. 768x768 4x MSAA Real-Time Planar-Reflection 3D Mirror Lake (y = 0)
+      // 9. 1024x1024 4x MSAA Real-Time Planar-Reflection 3D Mirror Lake + Dual-Sided Underwater Snell's Window (y = 0)
       const rippleVecs = []
       for (let i = 0; i < MAX_RIPPLES; i += 1) rippleVecs.push(new THREE.Vector4(0, 0, -999, 0))
 
@@ -3757,12 +4404,244 @@
           fragmentShader: WATER_FRAG,
           uniforms: waterUniforms,
           transparent: true,
-          depthWrite: true
+          depthWrite: true,
+          side: THREE.DoubleSide
         })
       )
       waterMesh.position.y = 0
       waterMesh.renderOrder = 6
-      scene.add(waterMesh)
+      valleyGroup.add(waterMesh)
+
+      // 10. Underwater World Realm (Hidden when alt >= 0 -> ZERO overhead at lakeside!)
+      underwaterGroup = new THREE.Group()
+      underwaterGroup.visible = false
+      scene.add(underwaterGroup)
+
+      // 10a. 14 Articulated GPU-Undulating 3D Swimming Koi / Lake Fish
+      const sharedFishGeom = buildFish3DGeometry(THREE)
+      fishSchool3D = []
+      const fishCount = mobile ? 10 : 14
+      for (let f = 0; f < fishCount; f += 1) {
+        const fUniforms = Object.assign({}, sharedUniforms, {
+          uSwimSpeed: { value: 4.4 + seededRand() * 2.2 },
+          uSwimPhase: { value: seededRand() * Math.PI * 2 },
+          uFishTone: { value: seededRand() }
+        })
+        const fMesh = new THREE.Mesh(
+          sharedFishGeom,
+          new THREE.ShaderMaterial({
+            vertexShader: FISH3D_VERT,
+            fragmentShader: FISH3D_FRAG,
+            uniforms: fUniforms,
+            side: THREE.DoubleSide
+          })
+        )
+        const sc = 0.72 + seededRand() * 0.65
+        fMesh.scale.set(sc, sc, sc)
+        fMesh.renderOrder = 5
+        underwaterGroup.add(fMesh)
+        fishSchool3D.push({
+          mesh: fMesh,
+          cx: (seededRand() - 0.5) * 18.0,
+          cz: -4.0 + (seededRand() - 0.5) * 24.0,
+          rx: 5.5 + seededRand() * 9.5,
+          rz: 4.5 + seededRand() * 8.5,
+          baseY: -9.4 + seededRand() * 6.8,
+          speed: (0.18 + seededRand() * 0.14) * (f % 2 === 0 ? 1 : -1),
+          phase: seededRand() * Math.PI * 2,
+          fig8: f % 3 === 0 ? 2 : 1
+        })
+      }
+
+      // 10b. Swaying 3D Underwater Kelp & Waterweed Ribbons anchored to the deepened lakebed
+      const kelpGeom = buildKelpClusterGeometry(THREE)
+      const kelpMatrices = []
+      const kelpPhases = []
+      const kelpTones = []
+      const kDummy = new THREE.Object3D()
+      const maxKelp = mobile ? 85 : 155
+      for (let i = 0; i < 1600 && kelpMatrices.length < maxKelp; i += 1) {
+        const kx = (seededRand() - 0.5) * 44.0
+        const kz = -34.0 + seededRand() * 56.0
+        // Keep immediate underwater camera corridor (0, 19.5) unobstructed
+        if (Math.hypot(kx, kz - 19.5) < 5.5) continue
+        const ky = getTerrainHeight(kx, kz)
+        if (ky > -3.4) continue
+        kDummy.position.set(kx, ky - 0.25, kz)
+        kDummy.rotation.set(0, seededRand() * Math.PI * 2, 0)
+        const ks = 0.75 + seededRand() * 0.95
+        kDummy.scale.set(ks, ks * (0.75 + seededRand() * 0.65), ks)
+        kDummy.updateMatrix()
+        kelpMatrices.push(kDummy.matrix.clone())
+        kelpPhases.push(seededRand() * Math.PI * 2)
+        kelpTones.push(seededRand())
+      }
+      if (kelpMatrices.length > 0) {
+        kelpGeom.setAttribute('aPhase', new THREE.InstancedBufferAttribute(new Float32Array(kelpPhases), 1))
+        kelpGeom.setAttribute('aTone', new THREE.InstancedBufferAttribute(new Float32Array(kelpTones), 1))
+        const kelpMesh = new THREE.InstancedMesh(
+          kelpGeom,
+          new THREE.ShaderMaterial({
+            vertexShader: KELP_VERT,
+            fragmentShader: KELP_FRAG,
+            uniforms: sharedUniforms,
+            transparent: true,
+            side: THREE.DoubleSide
+          }),
+          kelpMatrices.length
+        )
+        for (let i = 0; i < kelpMatrices.length; i += 1) kelpMesh.setMatrixAt(i, kelpMatrices[i])
+        kelpMesh.instanceMatrix.needsUpdate = true
+        kelpMesh.renderOrder = 4
+        underwaterGroup.add(kelpMesh)
+      }
+
+      // 10c. Underwater Smooth Lakebed Granite Boulders
+      const uwRockMatrices = []
+      const uwRockDummy = new THREE.Object3D()
+      const maxUwRocks = mobile ? 22 : 36
+      for (let i = 0; i < 600 && uwRockMatrices.length < maxUwRocks; i += 1) {
+        const rx = (seededRand() - 0.5) * 42.0
+        const rz = -32.0 + seededRand() * 52.0
+        if (Math.hypot(rx, rz - 19.5) < 5.8) continue
+        const ry = getTerrainHeight(rx, rz)
+        if (ry > -4.2) continue
+        uwRockDummy.position.set(rx, ry - 0.18, rz)
+        uwRockDummy.rotation.set((seededRand() - 0.5) * 0.4, seededRand() * Math.PI * 2, (seededRand() - 0.5) * 0.4)
+        uwRockDummy.scale.set(1.1 + seededRand() * 1.9, 0.55 + seededRand() * 0.85, 1.0 + seededRand() * 1.8)
+        uwRockDummy.updateMatrix()
+        uwRockMatrices.push(uwRockDummy.matrix.clone())
+      }
+      if (uwRockMatrices.length > 0) {
+        const uwRockMesh = new THREE.InstancedMesh(rockGeom, rockMat, uwRockMatrices.length)
+        for (let i = 0; i < uwRockMatrices.length; i += 1) uwRockMesh.setMatrixAt(i, uwRockMatrices[i])
+        uwRockMesh.instanceMatrix.needsUpdate = true
+        uwRockMesh.renderOrder = 4
+        underwaterGroup.add(uwRockMesh)
+      }
+
+      // 10d. Rising Specular 3D Underwater Pearl Micro-Bubbles
+      const bubCount = mobile ? 85 : 145
+      const bubPos = new Float32Array(bubCount * 3)
+      const bubPhase = new Float32Array(bubCount)
+      const bubSpeed = new Float32Array(bubCount)
+      const bubSize = new Float32Array(bubCount)
+      for (let i = 0; i < bubCount; i += 1) {
+        bubPos[i * 3] = (seededRand() - 0.5) * 32.0
+        bubPos[i * 3 + 1] = -8.0
+        bubPos[i * 3 + 2] = -18.0 + seededRand() * 36.0
+        bubPhase[i] = seededRand()
+        bubSpeed[i] = 0.045 + seededRand() * 0.065
+        bubSize[i] = 0.55 + Math.pow(seededRand(), 1.8) * 1.65
+      }
+      const bubGeom = new THREE.BufferGeometry()
+      bubGeom.setAttribute('position', new THREE.BufferAttribute(bubPos, 3))
+      bubGeom.setAttribute('aPhase', new THREE.BufferAttribute(bubPhase, 1))
+      bubGeom.setAttribute('aSpeed', new THREE.BufferAttribute(bubSpeed, 1))
+      bubGeom.setAttribute('aSize', new THREE.BufferAttribute(bubSize, 1))
+      bubbleUniforms = Object.assign({}, sharedUniforms, {
+        uPixelRatio: { value: bgDpr }
+      })
+      const bubblePoints = new THREE.Points(
+        bubGeom,
+        new THREE.ShaderMaterial({
+          vertexShader: BUBBLE3D_VERT,
+          fragmentShader: BUBBLE3D_FRAG,
+          uniforms: bubbleUniforms,
+          transparent: true,
+          depthWrite: false
+        })
+      )
+      bubblePoints.renderOrder = 7
+      underwaterGroup.add(bubblePoints)
+
+      // 10e. Slanted Volumetric Underwater Turquoise-Gold Sun Shafts
+      underwaterRayUniforms = Object.assign({}, sharedUniforms, {
+        uRayAlpha: { value: 0.0 },
+        uSunCol: { value: new THREE.Vector3(0.45, 0.94, 0.98) }
+      })
+      const uwRayMat = new THREE.ShaderMaterial({
+        vertexShader: GODRAY_VERT,
+        fragmentShader: GODRAY_FRAG,
+        uniforms: underwaterRayUniforms,
+        transparent: true,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+        side: THREE.DoubleSide
+      })
+      underwaterRaysGroup = new THREE.Group()
+      const uwRayCfg = mobile
+        ? [[-10, -7.2, -2, 8.5, 16.5], [1, -7.2, -8, 10.5, 17.5], [11, -7.2, 2, 8.0, 16.0], [-4, -7.2, 8, 7.5, 15.5]]
+        : [[-14, -7.2, -4, 8.5, 17.0], [-5, -7.2, -10, 10.5, 18.0], [3, -7.2, -5, 11.0, 18.0], [12, -7.2, -1, 9.0, 17.0], [-7, -7.2, 7, 7.5, 16.0], [6, -7.2, 9, 8.0, 16.0]]
+      for (let r = 0; r < uwRayCfg.length; r += 1) {
+        const [rx, ry, rz, rw, rh] = uwRayCfg[r]
+        const rm = new THREE.Mesh(new THREE.PlaneGeometry(rw, rh), uwRayMat)
+        rm.position.set(rx, ry, rz)
+        rm.rotation.z = -0.22 + (r - 2) * 0.03
+        rm.renderOrder = 7
+        underwaterRaysGroup.add(rm)
+      }
+      underwaterGroup.add(underwaterRaysGroup)
+
+      // 11. 3D Volumetric Sea of Clouds (Pierced by Snow-Capped Alpine Peaks at alt = +1.0, hidden at lakeside!)
+      const cloudSeaGeom = new THREE.PlaneGeometry(760, 760, mobile ? 68 : 112, mobile ? 68 : 112)
+      cloudSeaGeom.rotateX(-Math.PI / 2)
+      cloudSeaMesh = new THREE.Mesh(
+        cloudSeaGeom,
+        new THREE.ShaderMaterial({
+          vertexShader: CLOUDSEA_VERT,
+          fragmentShader: CLOUDSEA_FRAG,
+          uniforms: sharedUniforms,
+          transparent: true,
+          depthWrite: false,
+          side: THREE.DoubleSide
+        })
+      )
+      cloudSeaMesh.position.set(0, 30.0, -145.0)
+      cloudSeaMesh.renderOrder = 8
+      cloudSeaMesh.visible = false
+      scene.add(cloudSeaMesh)
+
+      // 12. 3D Orbital Stardust Motes (Parallax deep-space ambience visible at alt > +1.1!)
+      const dustCount = mobile ? 150 : 260
+      const dustPos = new Float32Array(dustCount * 3)
+      const dustPhase = new Float32Array(dustCount)
+      const dustSize = new Float32Array(dustCount)
+      const dustCol = new Float32Array(dustCount * 3)
+      const dTints = [[0.72, 0.88, 1.0], [0.96, 0.94, 1.0], [0.56, 0.80, 1.0], [1.0, 0.88, 0.72]]
+      for (let i = 0; i < dustCount; i += 1) {
+        dustPos[i * 3] = (seededRand() - 0.5) * 350.0
+        dustPos[i * 3 + 1] = 115.0 + seededRand() * 175.0
+        dustPos[i * 3 + 2] = -210.0 + seededRand() * 320.0
+        dustPhase[i] = seededRand() * Math.PI * 2
+        dustSize[i] = 1.0 + Math.pow(seededRand(), 2.2) * 3.0
+        const dt = dTints[(seededRand() * dTints.length) | 0]
+        dustCol[i * 3] = dt[0]
+        dustCol[i * 3 + 1] = dt[1]
+        dustCol[i * 3 + 2] = dt[2]
+      }
+      const dustGeom = new THREE.BufferGeometry()
+      dustGeom.setAttribute('position', new THREE.BufferAttribute(dustPos, 3))
+      dustGeom.setAttribute('aPhase', new THREE.BufferAttribute(dustPhase, 1))
+      dustGeom.setAttribute('aSize', new THREE.BufferAttribute(dustSize, 1))
+      dustGeom.setAttribute('aColor', new THREE.BufferAttribute(dustCol, 3))
+      spaceDustUniforms = Object.assign({}, sharedUniforms, {
+        uPixelRatio: { value: bgDpr }
+      })
+      spaceDustPoints = new THREE.Points(
+        dustGeom,
+        new THREE.ShaderMaterial({
+          vertexShader: SPACEDUST_VERT,
+          fragmentShader: SPACEDUST_FRAG,
+          uniforms: spaceDustUniforms,
+          transparent: true,
+          depthWrite: false,
+          blending: THREE.AdditiveBlending
+        })
+      )
+      spaceDustPoints.renderOrder = 2
+      spaceDustPoints.visible = false
+      scene.add(spaceDustPoints)
 
       if (bgCanvas.parentNode) {
         bgCanvas.replaceWith(threeCanvas)
@@ -3817,6 +4696,19 @@
     camYaw += (camYawTarget - camYaw) * 0.055
     camPitch += (camPitchTarget - camPitch) * 0.055
     camZoom += (camZoomTarget - camZoom) * 0.06
+    worldAltitude += (worldAltitudeTarget - worldAltitude) * 0.055
+    if (Math.abs(worldAltitude - worldAltitudeTarget) < 0.0004) {
+      worldAltitude = worldAltitudeTarget
+    }
+    window.__blogAltitude = worldAltitude
+    if (Math.abs(worldAltitude - lastSyncedAltitude) > 0.012) {
+      lastSyncedAltitude = worldAltitude
+      try {
+        window.dispatchEvent(new CustomEvent('blog:altitude-sync', {
+          detail: { altitude: worldAltitude }
+        }))
+      } catch (e) {}
+    }
 
     if (!isDraggingWorld && !root.classList.contains('is-sanctuary-rest')) {
       userLookYaw *= 0.985
@@ -3828,6 +4720,62 @@
     const pal = computeFramePalette()
 
     if (threeRenderer && sharedUniforms && threeCamera) {
+      // Compute unified piecewise-smooth 4-realm vertical camera trajectory FIRST so optical immersion
+      // (uUnderwaterFactor) tracks exact lens crossings through y = 0.0!
+      const portraitT = getPortraitFactor()
+      const shoreCamX = totalYaw * 14.0
+      const shoreCamY = clamp(5.4 + portraitT * 0.9 - camZoom * 1.4 + totalPitch * 3.5, 2.6, 9.6)
+      const shoreCamZ = 34.0 + portraitT * 9.0 - camZoom * 11.5
+      const shoreLookX = totalYaw * -28.0 - portraitT * 2.8
+      const shoreLookY = 4.6 + portraitT * 0.5 + totalPitch * 22.0
+      const shoreLookZ = -75.0
+
+      let camXPos = shoreCamX
+      let camYPos = shoreCamY
+      let camZPos = shoreCamZ
+      let lookX = shoreLookX
+      let lookY = shoreLookY
+      let lookZ = shoreLookZ
+
+      if (worldAltitude < -0.0005) {
+        const d = clamp(-worldAltitude, 0, 1)
+        const ds = d * d * (3 - 2 * d)
+        camXPos = lerp(shoreCamX, totalYaw * 10.0, ds)
+        camYPos = lerp(shoreCamY, -6.6 + totalPitch * 3.0, ds)
+        camZPos = lerp(shoreCamZ, 19.5 + portraitT * 3.0, ds)
+        lookX = lerp(shoreLookX, totalYaw * -22.0, ds)
+        lookY = lerp(shoreLookY, 6.2 + totalPitch * 18.0, ds)
+        lookZ = lerp(shoreLookZ, -28.0, ds)
+      } else if (worldAltitude > 0.0005 && worldAltitude <= 1.0) {
+        const c = clamp(worldAltitude, 0, 1)
+        const cs = c * c * (3 - 2 * c)
+        camXPos = lerp(shoreCamX, totalYaw * 24.0, cs)
+        camYPos = lerp(shoreCamY, 66.0 + portraitT * 5.0 + totalPitch * 6.0, cs)
+        camZPos = lerp(shoreCamZ, 38.0 + portraitT * 8.0, cs)
+        lookX = lerp(shoreLookX, totalYaw * -55.0, cs)
+        lookY = lerp(shoreLookY, 31.0 + totalPitch * 28.0, cs)
+        lookZ = lerp(shoreLookZ, -135.0, cs)
+      } else if (worldAltitude > 1.0) {
+        const s = clamp(worldAltitude - 1.0, 0, 1)
+        const ss = s * s * (3 - 2 * s)
+        camXPos = lerp(totalYaw * 24.0, totalYaw * 32.0, ss)
+        camYPos = lerp(66.0 + portraitT * 5.0 + totalPitch * 6.0, 218.0 + totalPitch * 8.0, ss)
+        camZPos = lerp(38.0 + portraitT * 8.0, 78.0, ss)
+        lookX = lerp(totalYaw * -55.0, totalYaw * -95.0, ss)
+        lookY = lerp(31.0 + totalPitch * 28.0, 148.0 + totalPitch * 42.0, ss)
+        lookZ = -135.0
+      }
+
+      const underwaterFactor = smoothstep(0.18, -0.55, camYPos)
+      const cloudSeaFactor = smoothstep(0.18, 0.85, worldAltitude) * (1.0 - smoothstep(1.30, 1.85, worldAltitude))
+      const spaceFactor = smoothstep(1.04, 1.88, worldAltitude)
+      const cloudVeil = Math.exp(-Math.pow((worldAltitude - 0.48) / 0.14, 2)) * 0.54
+
+      // Dynamic underwater Beer-Lambert fog color responsive to Day / Twilight / Night / Rain!
+      let uwFog = lerpVec3([0.008, 0.042, 0.088], [0.025, 0.235, 0.335], pal.dayFactor)
+      uwFog = lerpVec3(uwFog, [0.055, 0.145, 0.235], pal.twilightFactor * 0.72)
+      uwFog = lerpVec3(uwFog, [0.032, 0.140, 0.180], pal.rainFactor * 0.65)
+
       sharedUniforms.uTime.value = elapsedSec
       sharedUniforms.uSeason.value = worldState.season
       sharedUniforms.uWindSpeed.value = worldState.windSpeed
@@ -3839,6 +4787,10 @@
       sharedUniforms.uFogFactor.value = pal.fogFactor
       sharedUniforms.uSnowFactor.value = pal.snowFactor
       sharedUniforms.uLampGlow.value = pal.lampGlow
+      sharedUniforms.uUnderwaterFactor.value = underwaterFactor
+      sharedUniforms.uCloudSeaFactor.value = cloudSeaFactor
+      sharedUniforms.uSpaceFactor.value = spaceFactor
+      sharedUniforms.uCloudVeil.value = cloudVeil
       sharedUniforms.uZenithCol.value.set(...pal.zenith)
       sharedUniforms.uMidSkyCol.value.set(...pal.midSky)
       sharedUniforms.uHorizonCol.value.set(...pal.horizon)
@@ -3846,6 +4798,7 @@
       sharedUniforms.uDirectCol.value.set(...pal.directCol)
       sharedUniforms.uAmbientCol.value.set(...pal.ambientCol)
       sharedUniforms.uWaterCol.value.set(...pal.waterDeep)
+      sharedUniforms.uUnderWaterFogCol.value.set(...uwFog)
       sharedUniforms.uSunDir.value.set(...pal.sunDir)
       sharedUniforms.uMoonDir.value.set(...pal.moonDir)
 
@@ -3894,7 +4847,7 @@
       }
 
       if (starUniforms && starPoints) {
-        starUniforms.uStarVis.value = pal.nightFactor * (1 - pal.rainFactor * 0.88)
+        starUniforms.uStarVis.value = Math.max(pal.nightFactor * (1 - pal.rainFactor * 0.88), spaceFactor * 0.98) * (1.0 - underwaterFactor)
         starPoints.rotation.y = (worldState.hour / 24) * Math.PI * 0.35
       }
       if (mistUniforms) {
@@ -3950,45 +4903,96 @@
         )
       }
 
-      const portraitT = getPortraitFactor()
-      const camXPos = totalYaw * 14.0
-      const camYPos = clamp(5.4 + portraitT * 0.9 - camZoom * 1.4 + totalPitch * 3.5, 2.6, 9.6)
-      const camZPos = 34.0 + portraitT * 9.0 - camZoom * 11.5
-      const lookX = totalYaw * -28.0 - portraitT * 2.8
-      const lookY = 4.6 + portraitT * 0.5 + totalPitch * 22.0
-      const lookZ = -75.0
+      // Smart 4-Realm Visibility Culling & Underwater Bio-Animation (0ms cost for inactive realms!)
+      if (underwaterGroup) {
+        const showUw = worldAltitude < -0.02
+        underwaterGroup.visible = showUw
+        if (showUw) {
+          if (underwaterRayUniforms) {
+            const uwRayStrength = clamp((0.35 + pal.dayFactor * 0.78 + pal.twilightFactor * 0.45) * (1.0 - pal.rainFactor * 0.72), 0.12, 1.0)
+            underwaterRayUniforms.uRayAlpha.value = underwaterFactor * uwRayStrength * 0.22
+            const rTint = lerpVec3([0.28, 0.76, 0.90], pal.sunColor, 0.32)
+            underwaterRayUniforms.uSunCol.value.set(...rTint)
+          }
+          for (let f = 0; f < fishSchool3D.length; f += 1) {
+            const fish = fishSchool3D[f]
+            const t = elapsedSec * fish.speed + fish.phase
+            const fx = fish.cx + Math.sin(t) * fish.rx
+            const fz = fish.cz + (fish.fig8 === 2 ? Math.sin(t * 2.0) * 0.55 : Math.cos(t)) * fish.rz
+            const fy = fish.baseY + Math.sin(t * 1.6 + fish.phase) * 0.65
+            const vx = Math.cos(t) * fish.rx * fish.speed
+            const vz = (fish.fig8 === 2 ? Math.cos(t * 2.0) * 1.1 : -Math.sin(t)) * fish.rz * fish.speed
+            fish.mesh.position.set(fx, fy, fz)
+            fish.mesh.rotation.y = Math.atan2(vx, vz) + Math.PI
+            fish.mesh.rotation.z = Math.sin(t * 2.0) * 0.08
+          }
+        }
+      }
+      if (cloudSeaMesh) {
+        cloudSeaMesh.visible = worldAltitude > 0.14 && spaceFactor < 0.88
+      }
+      if (spaceDustPoints) {
+        spaceDustPoints.visible = spaceFactor > 0.06
+      }
+      if (valleyGroup) {
+        valleyGroup.visible = spaceFactor < 0.78
+      }
+      if (cloudInstanced) {
+        cloudInstanced.visible = spaceFactor < 0.55 && underwaterFactor < 0.75
+      }
+      if (mistGroup) {
+        mistGroup.visible = underwaterFactor < 0.70 && spaceFactor < 0.45
+      }
+      if (godRayGroup) {
+        godRayGroup.visible = underwaterFactor < 0.65 && spaceFactor < 0.40
+      }
+      if (fireflyPoints) {
+        fireflyPoints.visible = underwaterFactor < 0.60 && worldAltitude < 0.45
+      }
+      if (waterLeafMesh) {
+        waterLeafMesh.visible = underwaterFactor < 0.65 && worldAltitude < 0.55
+      }
 
       threeCamera.position.set(camXPos, camYPos, camZPos)
       threeCamera.lookAt(lookX, lookY, lookZ)
       threeCamera.updateMatrixWorld()
 
-      // Pass 1: HD 1024x1024 MSAA Planar Reflection Pass
-      reflectionCamera.aspect = threeCamera.aspect
-      reflectionCamera.fov = threeCamera.fov
-      reflectionCamera.updateProjectionMatrix()
-      reflectionCamera.position.set(camXPos, -camYPos, camZPos)
-      reflectionCamera.lookAt(lookX, -lookY, lookZ)
-      reflectionCamera.updateMatrixWorld()
+      // Pass 1: HD 1024x1024 MSAA Planar Reflection Pass (smartly skipped underwater or above Cloud Sea!)
+      const needReflectionPass = camYPos > 0.15 && worldAltitude < 0.72
+      if (needReflectionPass) {
+        reflectionCamera.aspect = threeCamera.aspect
+        reflectionCamera.fov = threeCamera.fov
+        reflectionCamera.updateProjectionMatrix()
+        reflectionCamera.position.set(camXPos, -camYPos, camZPos)
+        reflectionCamera.lookAt(lookX, -lookY, lookZ)
+        reflectionCamera.updateMatrixWorld()
 
-      waterUniforms.uReflectMatrix.value.multiplyMatrices(
-        reflectionCamera.projectionMatrix,
-        reflectionCamera.matrixWorldInverse
-      )
+        waterUniforms.uReflectMatrix.value.multiplyMatrices(
+          reflectionCamera.projectionMatrix,
+          reflectionCamera.matrixWorldInverse
+        )
 
-      waterMesh.visible = false
-      if (grassMesh) grassMesh.visible = false
-      sharedUniforms.uClipBelowWater.value = 1.0
+        waterMesh.visible = false
+        if (grassMesh) grassMesh.visible = false
+        const prevUwVis = underwaterGroup ? underwaterGroup.visible : false
+        const prevCsVis = cloudSeaMesh ? cloudSeaMesh.visible : false
+        if (underwaterGroup) underwaterGroup.visible = false
+        if (cloudSeaMesh) cloudSeaMesh.visible = false
+        sharedUniforms.uClipBelowWater.value = 1.0
 
-      threeRenderer.setRenderTarget(reflectionRT)
-      threeRenderer.clear()
-      threeRenderer.render(threeScene, reflectionCamera)
-      threeRenderer.setRenderTarget(null)
+        threeRenderer.setRenderTarget(reflectionRT)
+        threeRenderer.clear()
+        threeRenderer.render(threeScene, reflectionCamera)
+        threeRenderer.setRenderTarget(null)
+
+        waterMesh.visible = true
+        if (grassMesh) grassMesh.visible = true
+        if (underwaterGroup) underwaterGroup.visible = prevUwVis
+        if (cloudSeaMesh) cloudSeaMesh.visible = prevCsVis
+        sharedUniforms.uClipBelowWater.value = 0.0
+      }
 
       // Pass 2: Main 3D Scene Pass
-      waterMesh.visible = true
-      if (grassMesh) grassMesh.visible = true
-      sharedUniforms.uClipBelowWater.value = 0.0
-
       threeRenderer.render(threeScene, threeCamera)
     } else if (rawGl && rawProg) {
       rawGl.viewport(0, 0, bgCanvas.width, bgCanvas.height)
@@ -4098,7 +5102,7 @@
       ctx.restore()
     }
 
-    if (isNight && !isRain) {
+    if ((isNight && !isRain && worldAltitude > -0.25) || worldAltitude > 1.35) {
       if (meteors.length < 1 && Math.random() < 0.0055) {
         meteors.push({
           x: rand(width * 0.2, width * 0.85),
@@ -4301,6 +5305,7 @@
         isDraggingSun = false
         root.style.cursor = ''
       }
+      worldAltitudeTarget = 0
       camZoomTarget = height > 0 ? Math.min(0.45, (window.scrollY || 0) / (height * 3.0)) : 0
     }
     wasRestMode = isRestNow
@@ -4614,6 +5619,12 @@
     if (fireflyUniforms) {
       fireflyUniforms.uPixelRatio.value = bgDpr
     }
+    if (bubbleUniforms) {
+      bubbleUniforms.uPixelRatio.value = bgDpr
+    }
+    if (spaceDustUniforms) {
+      spaceDustUniforms.uPixelRatio.value = bgDpr
+    }
 
     fgCanvas.width = Math.floor(width * dpr)
     fgCanvas.height = Math.floor(height * dpr)
@@ -4632,8 +5643,9 @@
     if (ctx) {
       ctx.clearRect(0, 0, width, height)
       const isReading = root.classList.contains('is-reading-depth') && !root.classList.contains('is-sanctuary-rest')
-      const targetAlpha = isReading ? 0.55 : 1.0
-      layerAlpha += (targetAlpha - layerAlpha) * 0.06
+      const surfaceFxMask = (1.0 - smoothstep(-0.04, -0.32, worldAltitude)) * (1.0 - smoothstep(0.42, 0.84, worldAltitude))
+      const targetAlpha = (isReading ? 0.55 : 1.0) * surfaceFxMask
+      layerAlpha += (targetAlpha - layerAlpha) * 0.08
 
       breezeVx *= 0.92
       breezeVy *= 0.92
@@ -4642,7 +5654,9 @@
 
       updateWind()
       updateAndDrawBirdsAndMeteors()
-      updateAndDrawParticles()
+      if (layerAlpha > 0.015) {
+        updateAndDrawParticles()
+      }
     }
 
     animationFrame = window.requestAnimationFrame(render)
@@ -4702,7 +5716,7 @@
     if (!(target instanceof Element)) return false
     return Boolean(
       target.closest(
-        'a, button, input, textarea, select, summary, label, [role="button"], .recent-post-item, .card-widget, .home-now__cloud, .home-now__card, .home-now__photo, #nav, #sidebar, #sidebar-menus, #rightside, #sanctuary-dock, #sanctuary-popover, #sanctuary-music, #sanctuary-music-drawer, #sanctuary-music-studio, .sanctuary-rest__bar, .aplayer, .blog-music-launcher, #live2d-widget, #post, #page, #archive, #post-comment'
+        'a, button, input, textarea, select, summary, label, [role="button"], .recent-post-item, .card-widget, .home-now__cloud, .home-now__card, .home-now__photo, #nav, #sidebar, #sidebar-menus, #rightside, #sanctuary-dock, #sanctuary-popover, #sanctuary-music, #sanctuary-music-drawer, #sanctuary-music-studio, .sanctuary-rest__bar, .sanctuary-altitude, .aplayer, .blog-music-launcher, #live2d-widget, #post, #page, #archive, #post-comment'
       )
     )
   }
@@ -4733,6 +5747,7 @@
     dragStartY = event.clientY
     dragStartYaw = userLookYaw
     dragStartPitch = userLookPitch
+    dragStartAltitude = worldAltitudeTarget
   }, { passive: true })
 
   window.addEventListener('pointermove', event => {
@@ -4759,7 +5774,12 @@
       const w = width || window.innerWidth || 1
       const h = height || window.innerHeight || 1
       userLookYaw = clamp(dragStartYaw - ((x - dragStartX) / w) * 0.72, -0.45, 0.45)
-      userLookPitch = clamp(dragStartPitch + ((y - dragStartY) / h) * 0.34, -0.18, 0.24)
+      if (event.pointerType === 'touch' && root.classList.contains('is-sanctuary-rest')) {
+        // Touch vertical swipe in Rest Mode glides smoothly across all 4 vertical realms (swipe up -> sky/space, swipe down -> lakebed!)
+        worldAltitudeTarget = clamp(dragStartAltitude - ((y - dragStartY) / h) * 1.85, -1.0, 2.0)
+      } else {
+        userLookPitch = clamp(dragStartPitch + ((y - dragStartY) / h) * 0.34, -0.18, 0.24)
+      }
     }
 
     if (finePointer.matches) {
@@ -4810,8 +5830,17 @@
 
   window.addEventListener('wheel', event => {
     if (!root.classList.contains('is-sanctuary-rest')) return
-    camZoomTarget = clamp(camZoomTarget - event.deltaY * 0.001, -0.6, 1.15)
-  }, { passive: true })
+    event.preventDefault()
+    worldAltitudeTarget = clamp(worldAltitudeTarget - event.deltaY * 0.0014, -1.0, 2.0)
+  }, { passive: false })
+
+  window.addEventListener('blog:altitude-change', event => {
+    const val = event && event.detail && typeof event.detail.altitude === 'number'
+      ? event.detail.altitude
+      : null
+    if (val === null) return
+    worldAltitudeTarget = clamp(val, -1.0, 2.0)
+  })
 
   window.addEventListener('resize', () => {
     window.clearTimeout(resizeTimer)
