@@ -49,26 +49,33 @@
   ]
 
   const ALTITUDE_REALMS = {
+    cosmos: {
+      id: 'cosmos',
+      label: '宇宙',
+      desc: '深空探索',
+      target: 3,
+      quote: '远离蓝星之外，光年深处的星云、环星与旋涡星系正静静流转。按住拖拽可自由环视探索宇宙深处。'
+    },
     space: {
       id: 'space',
       label: '太空',
       desc: '星穹轨境',
       target: 2,
-      quote: '跃出大气层之外，湛蓝星弧在脚下静静流转，星河昼夜不眠。向下滚动即可重返云海与湖畔。'
+      quote: '跃出大气层之外，湛蓝星弧在脚下静静流转。继续向上滚动即可飞离近地轨道，开启深空宇宙探索。'
     },
     clouds: {
       id: 'clouds',
       label: '云海',
       desc: '苍穹云巅',
       target: 1,
-      quote: '脚下是无边流云，远方雪峰自云海中破浪而出。继续向上可抵近太空，向下回归湖畔。'
+      quote: '脚下是层叠翻涌的立体云海，雪峰自流云中破浪而出。继续向上抵近太空与深空宇宙，向下回归湖畔。'
     },
     shore: {
       id: 'shore',
       label: '湖畔',
       desc: '山水栖居',
       target: 0,
-      quote: '山中无甲子，寒尽不知年。上下滚动可潜入湖底或飞升云海太空，左右拖拽环视山谷。'
+      quote: '山中无甲子，寒尽不知年。上下滚动可潜入湖底或飞升云海、太空与深空宇宙，左右拖拽环视山谷。'
     },
     underwater: {
       id: 'underwater',
@@ -81,6 +88,7 @@
 
   const resolveAltitudeRealm = alt => {
     const a = Number(alt) || 0
+    if (a >= 2.42) return ALTITUDE_REALMS.cosmos
     if (a >= 1.42) return ALTITUDE_REALMS.space
     if (a >= 0.46) return ALTITUDE_REALMS.clouds
     if (a <= -0.34) return ALTITUDE_REALMS.underwater
@@ -92,9 +100,18 @@
     if (a < -0.04) return Math.round(a * 12) + 'm'
     if (a <= 0.04) return '0m'
     if (a <= 1.0) return Math.round(a * 3200).toLocaleString('en-US') + 'm'
-    const t = Math.min(1, a - 1.0)
-    const km = Math.round(3.2 + Math.pow(t, 2.2) * 416.8)
-    return km + 'km'
+    if (a <= 2.0) {
+      const t = Math.min(1, a - 1.0)
+      const km = Math.round(3.2 + Math.pow(t, 2.2) * 416.8)
+      return km + 'km'
+    }
+    const u = Math.min(1, a - 2.0)
+    if (u < 0.45) {
+      const wkm = Math.max(1, Math.round(Math.pow(u / 0.45, 2.0) * 38))
+      return wkm + '万km'
+    }
+    const ly = (0.1 + Math.pow((u - 0.45) / 0.55, 1.8) * 4.1).toFixed(1)
+    return ly + '光年'
   }
 
   const state = {
@@ -374,7 +391,7 @@
 
   const updateAmbientForAltitude = alt => {
     if (!audioCtx || !activeAltLowpass || !activeAltGain) return
-    const a = Math.max(-1, Math.min(2, Number(alt) || 0))
+    const a = Math.max(-1, Math.min(3, Number(alt) || 0))
     let cutoff = 18000
     let gainMult = 1.0
     if (a < 0) {
@@ -387,10 +404,10 @@
       cutoff = 18000 * Math.pow(2600 / 18000, a * 0.85)
       gainMult = 1.0 - 0.28 * a
     } else {
-      // Outer space orbit: gradual tranquil fade into near-silence
+      // Outer space & deep cosmos: tranquil near-silence
       const s = Math.min(1, a - 1.0)
-      cutoff = 2600 * Math.pow(360 / 2600, s)
-      gainMult = Math.max(0.04, 0.72 * (1.0 - s * 0.94))
+      cutoff = 2600 * Math.pow(320 / 2600, s)
+      gainMult = Math.max(0.025, 0.72 * (1.0 - s * 0.96))
     }
     try {
       activeAltLowpass.frequency.setTargetAtTime(cutoff, audioCtx.currentTime, 0.18)
@@ -586,6 +603,7 @@
             '<span class="sanctuary-altitude__thumb" id="sanctuary-altitude-thumb"></span>' +
           '</div>' +
           '<div class="sanctuary-altitude__stops" role="group" aria-label="快速切换垂直境界">' +
+            '<button type="button" data-altitude-pick="3" aria-pressed="false" title="飞离蓝星 · 深空宇宙探索 (4.2光年)">宇宙</button>' +
             '<button type="button" data-altitude-pick="2" aria-pressed="false" title="跃出大气层 · 太空轨境 (420km)">太空</button>' +
             '<button type="button" data-altitude-pick="1" aria-pressed="false" title="穿越云层 · 云海天境 (3,200m)">云海</button>' +
             '<button type="button" data-altitude-pick="0" class="is-active" aria-pressed="true" title="回到湖畔 · 山水栖居 (0m)">湖畔</button>' +
@@ -608,7 +626,7 @@
   }
 
   const updateAltitudeUI = alt => {
-    const a = Math.max(-1, Math.min(2, Number(alt) || 0))
+    const a = Math.max(-1, Math.min(3, Number(alt) || 0))
     const realm = resolveAltitudeRealm(a)
     root.setAttribute('data-altitude-realm', realm.id)
     const exploreNow = !state.restMode && Boolean(state.altitudeExplore) && Math.abs(a) > 0.04
@@ -619,7 +637,7 @@
 
     const thumb = document.getElementById('sanctuary-altitude-thumb')
     if (thumb) {
-      const pct = Math.max(0, Math.min(100, ((2 - a) / 3) * 100))
+      const pct = Math.max(0, Math.min(100, ((3 - a) / 4) * 100))
       thumb.style.top = pct.toFixed(1) + '%'
     }
 
@@ -656,7 +674,7 @@
   }
 
   const setAltitude = (nextVal, fromRenderer, opts) => {
-    const clamped = Math.max(-1, Math.min(2, Number(nextVal) || 0))
+    const clamped = Math.max(-1, Math.min(3, Number(nextVal) || 0))
     state.altitude = clamped
     if (!fromRenderer) {
       state.targetAltitude = clamped
@@ -723,12 +741,12 @@
     const elevStr = formatElevation(state.altitude)
     const realmTag = realm.id === 'shore'
       ? (meta.label + ' · ' + meta.desc)
-      : (realm.id === 'space' ? (realm.label + ' · ' + realm.desc) : (realm.label + ' · ' + realm.desc + ' ' + elevStr))
+      : ((realm.id === 'space' || realm.id === 'cosmos') ? (realm.label + ' · ' + realm.desc) : (realm.label + ' · ' + realm.desc + ' ' + elevStr))
     metaEl.textContent = [
       state.city,
       state.solarTerm,
       realmTag,
-      realm.id === 'space' ? '轨道高度 ' + elevStr : (state.tempC + '°C'),
+      realm.id === 'cosmos' ? ('深空距离 ' + elevStr) : (realm.id === 'space' ? ('轨道高度 ' + elevStr) : (state.tempC + '°C')),
       (realm.id === 'shore' && state.windKmh) ? ('风速 ' + state.windKmh + ' km/h') : ''
     ].filter(Boolean).join('  /  ')
   }
@@ -896,6 +914,7 @@
               '<span class="sanctuary-popover__sub">顶部上滚升空 · 向下入湖</span>' +
             '</div>' +
             '<div class="sanctuary-popover__alt">' +
+              '<button type="button" data-altitude-pick="3">宇宙</button>' +
               '<button type="button" data-altitude-pick="2">太空</button>' +
               '<button type="button" data-altitude-pick="1">云海</button>' +
               '<button type="button" data-altitude-pick="0" class="is-active">湖畔</button>' +
@@ -1085,12 +1104,12 @@
         setAltitude(state.targetAltitude - 0.35, false)
       } else if (event.key === 'PageUp') {
         event.preventDefault()
-        const stops = [-1, 0, 1, 2]
+        const stops = [-1, 0, 1, 2, 3]
         const nextStop = stops.find(s => s > state.targetAltitude + 0.08)
-        setAltitude(typeof nextStop === 'number' ? nextStop : 2, false)
+        setAltitude(typeof nextStop === 'number' ? nextStop : 3, false)
       } else if (event.key === 'PageDown') {
         event.preventDefault()
-        const stops = [2, 1, 0, -1]
+        const stops = [3, 2, 1, 0, -1]
         const nextStop = stops.find(s => s < state.targetAltitude - 0.08)
         setAltitude(typeof nextStop === 'number' ? nextStop : -1, false)
       }
