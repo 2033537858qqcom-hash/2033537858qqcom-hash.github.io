@@ -64,7 +64,7 @@
       if (
         event.target instanceof Element &&
         event.target.closest(
-          'a, button, input, textarea, select, summary, label, [role="button"], .aplayer, .fancybox__container, #live2d-widget, #sanctuary-dock, #sanctuary-music, #sanctuary-music-studio, #sanctuary-rest-overlay, #post-comment'
+          'a, button, input, textarea, select, summary, label, [role="button"], .aplayer, .fancybox__container, #live2d-widget, #sanctuary-dock, #sanctuary-music, #sanctuary-music-studio, #sanctuary-rest-overlay, #sanctuary-altitude-rail, #sanctuary-sky-caption, #post-comment'
         )
       ) {
         return

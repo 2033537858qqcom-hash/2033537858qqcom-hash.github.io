@@ -117,7 +117,8 @@
     restMode: false,
     sound: '',
     altitude: 0,
-    targetAltitude: 0
+    targetAltitude: 0,
+    altitudeExplore: false
   }
 
   let restQuoteIndex = 0
@@ -286,7 +287,7 @@
       effectiveWeather,
       sceneMeta: meta,
       toggleSound: startAmbientSound,
-      setAltitude: val => setAltitude(val, false),
+      setAltitude: (val, opts) => setAltitude(val, false, opts),
       setManualHour: h => {
         const clamped = Math.max(0, Math.min(23.98, Number(h) || 0))
         state.manualHour = clamped
@@ -570,10 +571,48 @@
     applyAtmosphere()
   }
 
+  const ensureAltitudeRail = () => {
+    if (typeof document === 'undefined' || !document.body) return null
+    let rail = document.getElementById('sanctuary-altitude-rail')
+    if (!rail) {
+      rail = document.createElement('nav')
+      rail.id = 'sanctuary-altitude-rail'
+      rail.className = 'sanctuary-altitude'
+      rail.setAttribute('aria-label', '垂直空间高度')
+      rail.innerHTML =
+        '<div class="sanctuary-altitude__readout" id="sanctuary-altitude-readout">0m</div>' +
+        '<div class="sanctuary-altitude__body">' +
+          '<div class="sanctuary-altitude__track" aria-hidden="true">' +
+            '<span class="sanctuary-altitude__thumb" id="sanctuary-altitude-thumb"></span>' +
+          '</div>' +
+          '<div class="sanctuary-altitude__stops" role="group" aria-label="快速切换垂直境界">' +
+            '<button type="button" data-altitude-pick="2" aria-pressed="false" title="跃出大气层 · 太空轨境 (420km)">太空</button>' +
+            '<button type="button" data-altitude-pick="1" aria-pressed="false" title="穿越云层 · 云海天境 (3,200m)">云海</button>' +
+            '<button type="button" data-altitude-pick="0" class="is-active" aria-pressed="true" title="回到湖畔 · 山水栖居 (0m)">湖畔</button>' +
+            '<button type="button" data-altitude-pick="-1" aria-pressed="false" title="潜入水中 · 湖底幽境 (-12m)">湖底</button>' +
+          '</div>' +
+        '</div>'
+      document.body.appendChild(rail)
+    }
+    let caption = document.getElementById('sanctuary-sky-caption')
+    if (!caption) {
+      caption = document.createElement('div')
+      caption.id = 'sanctuary-sky-caption'
+      caption.className = 'sanctuary-sky-caption'
+      caption.innerHTML =
+        '<span class="sanctuary-sky-caption__text" id="sanctuary-sky-caption-text">云海 · 苍穹云巅 · 3,200m</span>' +
+        '<button type="button" class="sanctuary-sky-caption__back" data-altitude-pick="0">回到湖畔</button>'
+      document.body.appendChild(caption)
+    }
+    return rail
+  }
+
   const updateAltitudeUI = alt => {
     const a = Math.max(-1, Math.min(2, Number(alt) || 0))
     const realm = resolveAltitudeRealm(a)
     root.setAttribute('data-altitude-realm', realm.id)
+    const exploreNow = !state.restMode && Boolean(state.altitudeExplore) && Math.abs(a) > 0.04
+    root.classList.toggle('is-altitude-explore', exploreNow)
 
     const readout = document.getElementById('sanctuary-altitude-readout')
     if (readout) readout.textContent = formatElevation(a)
@@ -584,7 +623,13 @@
       thumb.style.top = pct.toFixed(1) + '%'
     }
 
+    const capText = document.getElementById('sanctuary-sky-caption-text')
+    if (capText) {
+      capText.textContent = realm.label + ' · ' + realm.desc + ' · ' + formatElevation(a)
+    }
+
     document.querySelectorAll('[data-altitude-pick]').forEach(btn => {
+      if (btn.classList.contains('sanctuary-sky-caption__back')) return
       const targetVal = parseFloat(btn.getAttribute('data-altitude-pick'))
       const btnRealm = resolveAltitudeRealm(targetVal)
       const isAct = btnRealm.id === realm.id
@@ -610,22 +655,32 @@
     }
   }
 
-  const setAltitude = (nextVal, fromRenderer) => {
+  const setAltitude = (nextVal, fromRenderer, opts) => {
     const clamped = Math.max(-1, Math.min(2, Number(nextVal) || 0))
     state.altitude = clamped
     if (!fromRenderer) {
       state.targetAltitude = clamped
     }
+    if (opts && typeof opts.explore === 'boolean') {
+      state.altitudeExplore = opts.explore
+    } else if (!fromRenderer && !state.restMode) {
+      state.altitudeExplore = Math.abs(clamped) > 0.04 && (window.scrollY || 0) < 160
+    }
     if (window.__blogAtmosphere) {
       window.__blogAtmosphere.altitude = state.altitude
       window.__blogAtmosphere.targetAltitude = state.targetAltitude
+      window.__blogAtmosphere.altitudeExplore = state.altitudeExplore
     }
     updateAmbientForAltitude(clamped)
     updateAltitudeUI(clamped)
     if (!fromRenderer) {
       try {
         window.dispatchEvent(new CustomEvent('blog:altitude-change', {
-          detail: { altitude: clamped }
+          detail: {
+            altitude: clamped,
+            explore: state.altitudeExplore,
+            manual: true
+          }
         }))
       } catch (e) {}
     }
@@ -637,9 +692,12 @@
     root.classList.toggle('is-sanctuary-rest', next)
     if (next) {
       root.classList.remove('is-reading-depth')
+      root.classList.remove('is-altitude-explore')
+      state.altitudeExplore = false
       if (window.__blogMusic && typeof window.__blogMusic.setDrawerOpen === 'function') {
         window.__blogMusic.setDrawerOpen(false)
       }
+      ensureAltitudeRail()
       const overlay = ensureRestOverlay()
       if (overlay) overlay.hidden = false
       lastQuoteRealmId = resolveAltitudeRealm(state.altitude).id
@@ -649,7 +707,7 @@
     } else {
       const overlay = document.getElementById('sanctuary-rest-overlay')
       if (overlay) overlay.hidden = true
-      setAltitude(0, false)
+      setAltitude(0, false, { explore: false })
       syncScrollDepth()
     }
     applyAtmosphere()
@@ -703,20 +761,6 @@
         '<div class="sanctuary-rest__meta" id="sanctuary-rest-meta"></div>' +
         '<p class="sanctuary-rest__quote" id="sanctuary-rest-quote">' + REST_QUOTES[0] + '</p>' +
       '</div>' +
-      '<nav class="sanctuary-altitude" id="sanctuary-altitude-rail" aria-label="垂直空间高度">' +
-        '<div class="sanctuary-altitude__readout" id="sanctuary-altitude-readout">0m</div>' +
-        '<div class="sanctuary-altitude__body">' +
-          '<div class="sanctuary-altitude__track" aria-hidden="true">' +
-            '<span class="sanctuary-altitude__thumb" id="sanctuary-altitude-thumb"></span>' +
-          '</div>' +
-          '<div class="sanctuary-altitude__stops" role="group" aria-label="快速切换垂直境界">' +
-            '<button type="button" data-altitude-pick="2" aria-pressed="false" title="跃出大气层 · 太空轨境 (420km)">太空</button>' +
-            '<button type="button" data-altitude-pick="1" aria-pressed="false" title="穿越云层 · 云海天境 (3,200m)">云海</button>' +
-            '<button type="button" data-altitude-pick="0" class="is-active" aria-pressed="true" title="回到湖畔 · 山水栖居 (0m)">湖畔</button>' +
-            '<button type="button" data-altitude-pick="-1" aria-pressed="false" title="潜入水中 · 湖底幽境 (-12m)">湖底</button>' +
-          '</div>' +
-        '</div>' +
-      '</nav>' +
       '<div class="sanctuary-rest__bar">' +
         '<div class="sanctuary-rest__scenes" role="group" aria-label="切换天时">' +
           '<button type="button" data-scene-pick="auto">实况</button>' +
@@ -848,6 +892,18 @@
           '</div>' +
           '<div class="sanctuary-popover__sec">' +
             '<div class="sanctuary-popover__title">' +
+              '<span>垂直视界穿梭</span>' +
+              '<span class="sanctuary-popover__sub">顶部上滚升空 · 向下入湖</span>' +
+            '</div>' +
+            '<div class="sanctuary-popover__alt">' +
+              '<button type="button" data-altitude-pick="2">太空</button>' +
+              '<button type="button" data-altitude-pick="1">云海</button>' +
+              '<button type="button" data-altitude-pick="0" class="is-active">湖畔</button>' +
+              '<button type="button" data-altitude-pick="-1">湖底</button>' +
+            '</div>' +
+          '</div>' +
+          '<div class="sanctuary-popover__sec">' +
+            '<div class="sanctuary-popover__title">' +
               '<span>合成自然声景</span>' +
               '<span class="sanctuary-popover__sub">Web Audio 实时生成</span>' +
             '</div>' +
@@ -858,7 +914,7 @@
             '</div>' +
           '</div>' +
           '<div class="sanctuary-popover__hint">' +
-            '可按住天际日月拖动时间 · 划过湖面激起水波' +
+            '顶部上滚直抵云海太空 · 向下浏览自动潜入湖底' +
           '</div>' +
         '</div>'
       document.body.appendChild(dock)
@@ -890,6 +946,7 @@
   function updateSanctuaryUI () {
     if (typeof document === 'undefined' || !document.body) return
     ensureNavWidget()
+    ensureAltitudeRail()
     const textEl = document.getElementById('sanctuary-weather-text')
     if (textEl) textEl.textContent = formatSummaryText()
 
@@ -994,6 +1051,7 @@
   document.addEventListener('pjax:complete', () => {
     if (state.restMode) toggleRestMode(false)
     else {
+      setAltitude(0, false, { explore: false })
       applyAtmosphere()
       syncScrollDepth()
     }
@@ -1004,16 +1062,21 @@
       ? event.detail.altitude
       : null
     if (val === null) return
-    setAltitude(val, true)
+    const exploreOpt = event && event.detail && typeof event.detail.explore === 'boolean'
+      ? { explore: event.detail.explore }
+      : undefined
+    setAltitude(val, true, exploreOpt)
   })
 
   document.addEventListener('keydown', event => {
     if (event.key === 'Escape' && state.restMode) {
       toggleRestMode(false)
+    } else if (event.key === 'Escape' && state.altitudeExplore) {
+      setAltitude(0, false, { explore: false })
     } else if (event.altKey && (event.key === 'r' || event.key === 'R')) {
       event.preventDefault()
       toggleRestMode()
-    } else if (state.restMode && !event.metaKey && !event.ctrlKey && !event.altKey) {
+    } else if ((state.restMode || state.altitudeExplore) && !event.metaKey && !event.ctrlKey && !event.altKey) {
       if (event.key === 'ArrowUp') {
         event.preventDefault()
         setAltitude(state.targetAltitude + 0.35, false)
@@ -1113,7 +1176,11 @@
     if (altBtn) {
       event.stopPropagation()
       const targetAlt = parseFloat(altBtn.getAttribute('data-altitude-pick'))
-      if (!isNaN(targetAlt)) setAltitude(targetAlt, false)
+      if (!isNaN(targetAlt)) {
+        const atTopHero = (window.scrollY || 0) < 160
+        const explore = !state.restMode && Math.abs(targetAlt) > 0.04 && atTopHero
+        setAltitude(targetAlt, false, { explore })
+      }
       return
     }
 

@@ -4104,7 +4104,8 @@ html[data-time-mood='dawn']:not([data-theme='dark']) #page-header.nav-fixed #nav
 }
 
 .sanctuary-popover__grid button,
-.sanctuary-popover__sounds button {
+.sanctuary-popover__sounds button,
+.sanctuary-popover__alt button {
   appearance: none;
   border: none;
   outline: none;
@@ -4121,33 +4122,38 @@ html[data-time-mood='dawn']:not([data-theme='dark']) #page-header.nav-fixed #nav
 }
 
 [data-theme='dark'] .sanctuary-popover__grid button,
-[data-theme='dark'] .sanctuary-popover__sounds button {
+[data-theme='dark'] .sanctuary-popover__sounds button,
+[data-theme='dark'] .sanctuary-popover__alt button {
   color: rgba(226, 234, 248, 0.86);
   background: rgba(255, 255, 255, 0.06);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
 }
 
 .sanctuary-popover__grid button:hover,
-.sanctuary-popover__sounds button:hover {
+.sanctuary-popover__sounds button:hover,
+.sanctuary-popover__alt button:hover {
   background: rgba(255, 255, 255, 0.85);
   color: #0f172a;
 }
 
 [data-theme='dark'] .sanctuary-popover__grid button:hover,
-[data-theme='dark'] .sanctuary-popover__sounds button:hover {
+[data-theme='dark'] .sanctuary-popover__sounds button:hover,
+[data-theme='dark'] .sanctuary-popover__alt button:hover {
   background: rgba(255, 255, 255, 0.14);
   color: #ffffff;
 }
 
 .sanctuary-popover__grid button.is-active,
-.sanctuary-popover__sounds button.is-active {
+.sanctuary-popover__sounds button.is-active,
+.sanctuary-popover__alt button.is-active {
   background: #1e293b;
   color: #f8fafc;
   box-shadow: 0 4px 12px rgba(15, 23, 42, 0.2);
 }
 
 [data-theme='dark'] .sanctuary-popover__grid button.is-active,
-[data-theme='dark'] .sanctuary-popover__sounds button.is-active {
+[data-theme='dark'] .sanctuary-popover__sounds button.is-active,
+[data-theme='dark'] .sanctuary-popover__alt button.is-active {
   background: rgba(241, 245, 249, 0.92);
   color: #0f172a;
   box-shadow: 0 4px 14px rgba(0, 0, 0, 0.32);
@@ -4157,6 +4163,12 @@ html[data-time-mood='dawn']:not([data-theme='dark']) #page-header.nav-fixed #nav
   display: grid;
   grid-template-columns: repeat(3, 1fr);
   gap: 6px;
+}
+
+.sanctuary-popover__alt {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 5px;
 }
 
 .sanctuary-popover__hint {
@@ -4588,6 +4600,80 @@ html:not(.is-sanctuary-rest) .sanctuary-rest {
   background: rgba(224, 242, 254, 0.92);
   color: #0b1628;
   box-shadow: 0 4px 14px rgba(125, 211, 252, 0.34);
+}
+
+/* Normal-mode reading tuck: keep desktop rail unobtrusive while scrolling articles */
+html.is-reading-depth:not(.is-sanctuary-rest):not(.is-altitude-explore) .sanctuary-altitude:not(:hover):not(:focus-within) {
+  opacity: 0.42;
+}
+
+/* Normal-mode Sky / Cloud Sea / Space / Direct-Dive Panoramic Exploration (outside Rest Mode) */
+html.is-altitude-explore:not(.is-sanctuary-rest),
+html.is-altitude-explore:not(.is-sanctuary-rest) body {
+  overscroll-behavior-y: none;
+}
+
+html.is-altitude-explore:not(.is-sanctuary-rest) #page-header #site-info,
+html.is-altitude-explore:not(.is-sanctuary-rest) #page-header #scroll-down,
+html.is-altitude-explore:not(.is-sanctuary-rest) #hero-bottom-stack,
+html.is-altitude-explore:not(.is-sanctuary-rest) #live2d-widget,
+html.is-altitude-explore:not(.is-sanctuary-rest) #live2d-bubble {
+  opacity: 0 !important;
+  pointer-events: none !important;
+  transition: opacity 0.4s ease;
+}
+
+.sanctuary-sky-caption {
+  position: fixed;
+  top: max(72px, env(safe-area-inset-top, 0px) + 64px);
+  left: 50%;
+  transform: translateX(-50%) translateY(-10px);
+  z-index: 97;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 8px 6px 15px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.56);
+  backdrop-filter: blur(18px) saturate(140%);
+  -webkit-backdrop-filter: blur(18px) saturate(140%);
+  color: rgba(244, 249, 255, 0.94);
+  font-size: 0.78rem;
+  letter-spacing: 0.08em;
+  box-shadow:
+    0 12px 32px rgba(4, 10, 24, 0.32),
+    inset 0 1px 0 rgba(255, 255, 255, 0.18);
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition: opacity 0.35s ease, transform 0.35s ease, visibility 0.35s ease;
+  white-space: nowrap;
+}
+
+html.is-altitude-explore:not(.is-sanctuary-rest) .sanctuary-sky-caption {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  transform: translateX(-50%) translateY(0);
+}
+
+.sanctuary-sky-caption__back {
+  appearance: none;
+  border: none;
+  outline: none;
+  cursor: pointer;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.18);
+  color: #ffffff;
+  font-size: 0.72rem;
+  font-weight: 500;
+  letter-spacing: 0.06em;
+  transition: background 0.2s ease, transform 0.2s ease;
+}
+
+.sanctuary-sky-caption__back:hover {
+  background: rgba(255, 255, 255, 0.30);
 }
 
 /* Seasonal click spark variants (explicit dimensions so every season renders crisp micro-sparks!) */
@@ -5735,5 +5821,18 @@ html.is-reading-depth .sanctuary-music:not(:hover):not(:focus-within):not(.is-op
     padding: 4px 7px;
     font-size: 0.72rem;
     letter-spacing: 0.04em;
+  }
+
+  /* Hide mobile altitude rail while scrolling articles so narrow screens keep full reading space */
+  html.is-reading-depth:not(.is-sanctuary-rest):not(.is-altitude-explore) .sanctuary-altitude {
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  .sanctuary-sky-caption {
+    top: max(62px, env(safe-area-inset-top, 0px) + 56px);
+    font-size: 0.72rem;
+    padding: 5px 6px 5px 12px;
+    gap: 8px;
   }
 }

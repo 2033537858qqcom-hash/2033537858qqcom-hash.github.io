@@ -60,6 +60,12 @@
   let worldAltitude = 0
   let worldAltitudeTarget = 0
   let lastSyncedAltitude = 0
+  let lastSyncedExplore = false
+  let manualExploreMode = false
+  let atTopSince = performance.now()
+  let topOverscrollAcc = 0
+  let touchStartY = 0
+  let touchStartAlt = 0
   let userLookYaw = 0
   let userLookPitch = 0
   let isDraggingWorld = false
@@ -4703,11 +4709,14 @@
       worldAltitude = worldAltitudeTarget
     }
     window.__blogAltitude = worldAltitude
-    if (Math.abs(worldAltitude - lastSyncedAltitude) > 0.012) {
+    const isRestModeNow = root.classList.contains('is-sanctuary-rest')
+    const exploreNow = !isRestModeNow && manualExploreMode && (window.scrollY || 0) < 160 && Math.abs(worldAltitude) > 0.04
+    if (Math.abs(worldAltitude - lastSyncedAltitude) > 0.012 || exploreNow !== lastSyncedExplore) {
       lastSyncedAltitude = worldAltitude
+      lastSyncedExplore = exploreNow
       try {
         window.dispatchEvent(new CustomEvent('blog:altitude-sync', {
-          detail: { altitude: worldAltitude }
+          detail: { altitude: worldAltitude, explore: exploreNow }
         }))
       } catch (e) {}
     }
@@ -5718,7 +5727,7 @@
     if (!(target instanceof Element)) return false
     return Boolean(
       target.closest(
-        'a, button, input, textarea, select, summary, label, [role="button"], .recent-post-item, .card-widget, .home-now__cloud, .home-now__card, .home-now__photo, #nav, #sidebar, #sidebar-menus, #rightside, #sanctuary-dock, #sanctuary-popover, #sanctuary-music, #sanctuary-music-drawer, #sanctuary-music-studio, .sanctuary-rest__bar, .sanctuary-altitude, .aplayer, .blog-music-launcher, #live2d-widget, #post, #page, #archive, #post-comment'
+        'a, button, input, textarea, select, summary, label, [role="button"], .recent-post-item, .card-widget, .home-now__cloud, .home-now__card, .home-now__photo, #nav, #sidebar, #sidebar-menus, #rightside, #sanctuary-dock, #sanctuary-popover, #sanctuary-music, #sanctuary-music-drawer, #sanctuary-music-studio, .sanctuary-rest__bar, .sanctuary-altitude, .sanctuary-sky-caption, .aplayer, .blog-music-launcher, #live2d-widget, #post, #page, #archive, #post-comment'
       )
     )
   }
@@ -5830,18 +5839,121 @@
   window.addEventListener('pointerup', endWorldDrag, { passive: true })
   window.addEventListener('pointercancel', endWorldDrag, { passive: true })
 
+  const isScrollableOverlayTarget = target => {
+    if (!(target instanceof Element)) return false
+    return Boolean(
+      target.closest(
+        '.sanctuary-popover, .sanctuary-music__drawer, #sidebar-menus, #post-comment, textarea, select, pre, code, .aplayer-list'
+      )
+    )
+  }
+
   window.addEventListener('wheel', event => {
-    if (!root.classList.contains('is-sanctuary-rest')) return
-    event.preventDefault()
-    worldAltitudeTarget = clamp(worldAltitudeTarget - event.deltaY * 0.0014, -1.0, 2.0)
+    const isRest = root.classList.contains('is-sanctuary-rest')
+    if (isRest) {
+      event.preventDefault()
+      worldAltitudeTarget = clamp(worldAltitudeTarget - event.deltaY * 0.0014, -1.0, 2.0)
+      return
+    }
+    if (isScrollableOverlayTarget(event.target)) return
+
+    const sy = window.scrollY || 0
+    // 1. Currently ascending/hovering in Cloud Sea or Outer Space -> wheel controls vertical altitude cleanly
+    if (worldAltitudeTarget > 0.015) {
+      event.preventDefault()
+      worldAltitudeTarget = clamp(worldAltitudeTarget - event.deltaY * 0.0014, 0.0, 2.0)
+      if (worldAltitudeTarget <= 0.01) {
+        worldAltitudeTarget = 0
+        manualExploreMode = false
+        atTopSince = performance.now()
+        topOverscrollAcc = 0
+      }
+      return
+    }
+
+    // 2. User explicitly picked Underwater from the Hero rail -> wheel up surfaces back to Lakeside, wheel down past bottom continues into posts
+    if (manualExploreMode && worldAltitudeTarget < -0.015 && sy < 160) {
+      if (event.deltaY > 0 && worldAltitudeTarget <= -0.96) {
+        manualExploreMode = false
+        return
+      }
+      event.preventDefault()
+      worldAltitudeTarget = clamp(worldAltitudeTarget - event.deltaY * 0.0014, -1.0, 0.0)
+      if (worldAltitudeTarget >= -0.01) {
+        worldAltitudeTarget = 0
+        manualExploreMode = false
+      }
+      return
+    }
+
+    // 3. At the very top of the page (scrollY <= 2), scrolling UP lifts off into Cloud Sea & Outer Space!
+    // Small 220ms / 80px detent prevents accidental sky overshoot when quickly scrolling back up from reading posts.
+    if (sy <= 2 && event.deltaY < 0) {
+      const settledAtTop = (performance.now() - atTopSince) > 220
+      if (!settledAtTop) {
+        topOverscrollAcc += Math.abs(event.deltaY)
+        if (topOverscrollAcc < 80) return
+      }
+      event.preventDefault()
+      manualExploreMode = true
+      worldAltitudeTarget = clamp(worldAltitudeTarget - event.deltaY * 0.0014, 0.0, 2.0)
+    }
+  }, { passive: false })
+
+  window.addEventListener('touchstart', event => {
+    if (root.classList.contains('is-sanctuary-rest')) return
+    if (!event.touches || event.touches.length !== 1) return
+    if (isScrollableOverlayTarget(event.target) || isInteractiveUiTarget(event.target)) return
+    touchStartY = event.touches[0].clientY
+    touchStartAlt = worldAltitudeTarget
+  }, { passive: true })
+
+  window.addEventListener('touchmove', event => {
+    if (root.classList.contains('is-sanctuary-rest')) return
+    if (!event.touches || event.touches.length !== 1) return
+    if (isScrollableOverlayTarget(event.target) || isInteractiveUiTarget(event.target)) return
+    const h = height || window.innerHeight || 1
+    const dy = event.touches[0].clientY - touchStartY
+    const sy = window.scrollY || 0
+
+    if (manualExploreMode && sy < 160) {
+      event.preventDefault()
+      const minAlt = touchStartAlt < -0.02 ? -1.0 : 0.0
+      worldAltitudeTarget = clamp(touchStartAlt + (dy / h) * 1.85, minAlt, 2.0)
+      if (touchStartAlt > 0.02 && worldAltitudeTarget <= 0.01) {
+        worldAltitudeTarget = 0
+        manualExploreMode = false
+      } else if (touchStartAlt < -0.02 && worldAltitudeTarget >= -0.01) {
+        worldAltitudeTarget = 0
+        manualExploreMode = false
+      }
+      return
+    }
+
+    // At top of page, deliberate pull-down gesture lifts smoothly into Cloud Sea & Space
+    if (sy <= 2 && dy > 26 && (performance.now() - atTopSince) > 180) {
+      event.preventDefault()
+      manualExploreMode = true
+      worldAltitudeTarget = clamp(((dy - 26) / h) * 1.85, 0.0, 2.0)
+    }
   }, { passive: false })
 
   window.addEventListener('blog:altitude-change', event => {
-    const val = event && event.detail && typeof event.detail.altitude === 'number'
-      ? event.detail.altitude
-      : null
+    const detail = event && event.detail ? event.detail : {}
+    const val = typeof detail.altitude === 'number' ? detail.altitude : null
     if (val === null) return
     worldAltitudeTarget = clamp(val, -1.0, 2.0)
+    if (!root.classList.contains('is-sanctuary-rest')) {
+      if (typeof detail.explore === 'boolean') {
+        manualExploreMode = detail.explore
+      } else {
+        manualExploreMode = Math.abs(worldAltitudeTarget) > 0.04
+      }
+      // If user explicitly picked Lakeside (0) while scrolled down inside a post, hold shore view until next scroll
+      if (detail.manual && Math.abs(worldAltitudeTarget) <= 0.04 && (window.scrollY || 0) > 120) {
+        manualExploreMode = true
+      }
+    }
   })
 
   window.addEventListener('resize', () => {
@@ -5851,14 +5963,27 @@
 
   window.addEventListener('scroll', () => {
     const currentY = window.scrollY || 0
-    const dy = currentY - lastScrollY
+    const prevY = lastScrollY
+    const dy = currentY - prevY
     lastScrollY = currentY
+    if (currentY <= 2 && prevY > 2) {
+      atTopSince = performance.now()
+      topOverscrollAcc = 0
+    }
     if (Math.abs(dy) > 1 && Math.abs(dy) < 240) {
       scrollBreezeY = clamp(scrollBreezeY - dy * 0.014, -2.0, 2.0)
       scrollBreezeX = clamp(scrollBreezeX + (dy > 0 ? 0.12 : -0.12), -1.4, 1.4)
     }
     if (height > 0 && !root.classList.contains('is-sanctuary-rest')) {
       camZoomTarget = Math.min(0.45, currentY / (height * 3.0))
+      if (manualExploreMode && Math.abs(dy) > 4 && currentY > 24) {
+        manualExploreMode = false
+      }
+      if (!manualExploreMode) {
+        // Normal reading scroll down naturally dives beneath the shimmering lake surface (0 -> -1.0)!
+        const diveSpan = Math.max(460, height * 1.28)
+        worldAltitudeTarget = -clamp(currentY / diveSpan, 0, 1.0)
+      }
     }
   }, { passive: true })
 
