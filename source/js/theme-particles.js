@@ -955,15 +955,14 @@
           if (d2 < pR * pR) {
             float tHit = proj - sqrt(max(0.0, pR * pR - d2));
             vec3 pN = normalize(rd * tHit - vec3(0.0, -pDist, 0.0));
-            float lon = atan(pN.x, pN.z) * 0.36 + uTime * 0.0028;
-            float lat = asin(clamp(pN.y, -1.0, 1.0)) * 0.72;
-            vec2 eUv = vec2(lon, lat);
+            // Seamless orthographic-cap spherical projection (ZERO atan longitude seam anywhere in 360 deg!)
+            vec2 eUv = pN.xz * 0.78 + vec2(uTime * 0.0026, -uTime * 0.0009);
 
-            vec4 eN1 = texture2D(uDetailTex, eUv * 0.85 + vec2(0.18, 0.31));
+            vec4 eN1 = texture2D(uDetailTex, eUv * 0.88 + vec2(0.18, 0.31));
             vec4 eN2 = texture2D(uDetailTex, eUv * 2.15 - vec2(0.41, 0.12));
             vec4 eN3 = texture2D(uDetailTex, eUv * 4.60 + vec2(uTime * 0.004, -0.18));
 
-            float landMask = smoothstep(0.51, 0.62, eN1.r * 0.66 + eN2.g * 0.34);
+            float landMask = smoothstep(0.50, 0.62, eN1.r * 0.66 + eN2.g * 0.34);
             vec3 oceanCol = mix(vec3(0.018, 0.085, 0.26), vec3(0.038, 0.19, 0.42), eN2.b);
             vec3 landCol = mix(vec3(0.08, 0.24, 0.16), vec3(0.32, 0.28, 0.18), smoothstep(0.35, 0.78, eN2.a));
             vec3 surfCol = mix(oceanCol, landCol, landMask);
@@ -989,12 +988,13 @@
             pLit = mix(pLit, limbCol * (0.85 + 0.75 * pDiff), clamp(limbFresnel * 0.94, 0.0, 0.96));
             col = mix(col, pLit, planetVis);
           } else {
-            // Outer atmospheric sapphire-cyan halo radiating smoothly into deep space above the curved horizon!
+            // Outer atmospheric sapphire-cyan halo radiating smoothly into deep space (smoothly tapered to 0 before rd.y=0 -> ZERO horizon cutoff line!)
             float limbDist = sqrt(max(0.0, d2)) - pR;
-            float haloTight = exp(-max(0.0, limbDist) * 16.5) * 1.15;
-            float haloSoft = exp(-max(0.0, limbDist) * 4.8) * 0.32;
+            float projTaper = smoothstep(0.0, 0.55, proj);
+            float haloTight = exp(-max(0.0, limbDist) * 18.0) * 1.12;
+            float haloSoft = exp(-max(0.0, limbDist) * 8.5) * 0.26;
             vec3 haloCol = mix(vec3(0.12, 0.48, 0.98), vec3(0.64, 0.90, 1.0), clamp(haloTight, 0.0, 1.0));
-            col += haloCol * (haloTight + haloSoft) * planetVis;
+            col += haloCol * (haloTight + haloSoft) * projTaper * planetVis;
           }
         }
       }
@@ -1317,7 +1317,7 @@
         float uwLightStr = (0.35 + 0.85 * uDayFactor + 0.45 * uTwilightFactor) * (1.0 - uRainFactor * 0.60);
         vec3 uwLit = bedAlbedo * (0.28 + 0.72 * hemi) * mix(vec3(0.06, 0.20, 0.28), vec3(0.48, 0.84, 0.92), depthAtten) * (0.45 + 0.55 * uwLightStr);
         uwLit += sunWaterTint * caust * depthAtten * 0.62 * uwLightStr * max(0.25, bumpN.y);
-        float uwFog = clamp(1.0 - exp(-dist * 0.036), 0.0, 0.96);
+        float uwFog = clamp(1.0 - exp(-dist * 0.046), 0.0, 0.97);
         vec3 uwCol = mix(uwLit, uUnderWaterFogCol, uwFog);
         finalCol = mix(finalCol, uwCol, subMask);
       }
@@ -2899,9 +2899,9 @@
     const kelpHs = []
     const indices = []
     const ribbons = [
-      [0.0, 0.0, 0.0, 4.8, 0.24],
-      [0.24, -0.16, 2.1, 3.7, 0.20],
-      [-0.22, 0.18, 4.3, 4.2, 0.21]
+      [0.0, 0.0, 0.0, 4.4, 0.145],
+      [0.24, -0.16, 2.1, 3.4, 0.125],
+      [-0.22, 0.18, 4.3, 3.9, 0.130]
     ]
     const segs = 8
     let vOff = 0
@@ -4417,15 +4417,16 @@
       underwaterGroup.visible = false
       scene.add(underwaterGroup)
 
-      // 10a. 14 Articulated GPU-Undulating 3D Swimming Koi / Lake Fish
+      // 10a. 16 Articulated GPU-Undulating 3D Swimming Koi / Lake Fish (framed gracefully across open foreground & midground!)
       const sharedFishGeom = buildFish3DGeometry(THREE)
       fishSchool3D = []
-      const fishCount = mobile ? 10 : 14
+      const fishCount = mobile ? 11 : 16
       for (let f = 0; f < fishCount; f += 1) {
+        const isHeroFish = f < 5
         const fUniforms = Object.assign({}, sharedUniforms, {
-          uSwimSpeed: { value: 4.4 + seededRand() * 2.2 },
+          uSwimSpeed: { value: 4.4 + seededRand() * 2.0 },
           uSwimPhase: { value: seededRand() * Math.PI * 2 },
-          uFishTone: { value: seededRand() }
+          uFishTone: { value: isHeroFish ? (f % 2 === 0 ? 0.18 : 0.52) : seededRand() }
         })
         const fMesh = new THREE.Mesh(
           sharedFishGeom,
@@ -4436,41 +4437,42 @@
             side: THREE.DoubleSide
           })
         )
-        const sc = 0.72 + seededRand() * 0.65
+        const sc = isHeroFish ? (1.05 + seededRand() * 0.42) : (0.76 + seededRand() * 0.58)
         fMesh.scale.set(sc, sc, sc)
         fMesh.renderOrder = 5
         underwaterGroup.add(fMesh)
         fishSchool3D.push({
           mesh: fMesh,
-          cx: (seededRand() - 0.5) * 18.0,
-          cz: -4.0 + (seededRand() - 0.5) * 24.0,
-          rx: 5.5 + seededRand() * 9.5,
-          rz: 4.5 + seededRand() * 8.5,
-          baseY: -9.4 + seededRand() * 6.8,
-          speed: (0.18 + seededRand() * 0.14) * (f % 2 === 0 ? 1 : -1),
+          cx: isHeroFish ? (seededRand() - 0.5) * 9.0 : (seededRand() - 0.5) * 18.0,
+          cz: isHeroFish ? (4.0 + seededRand() * 7.5) : (-6.0 + (seededRand() - 0.5) * 22.0),
+          rx: isHeroFish ? (4.8 + seededRand() * 4.5) : (5.5 + seededRand() * 9.5),
+          rz: isHeroFish ? (2.8 + seededRand() * 3.5) : (4.5 + seededRand() * 8.5),
+          baseY: isHeroFish ? (-5.8 + seededRand() * 3.2) : (-9.2 + seededRand() * 6.4),
+          speed: (0.18 + seededRand() * 0.13) * (f % 2 === 0 ? 1 : -1),
           phase: seededRand() * Math.PI * 2,
           fig8: f % 3 === 0 ? 2 : 1
         })
       }
 
-      // 10b. Swaying 3D Underwater Kelp & Waterweed Ribbons anchored to the deepened lakebed
+      // 10b. Swaying 3D Underwater Kelp & Waterweed Ribbons framing the flanks (central sightline kept 100% open!)
       const kelpGeom = buildKelpClusterGeometry(THREE)
       const kelpMatrices = []
       const kelpPhases = []
       const kelpTones = []
       const kDummy = new THREE.Object3D()
-      const maxKelp = mobile ? 85 : 155
-      for (let i = 0; i < 1600 && kelpMatrices.length < maxKelp; i += 1) {
-        const kx = (seededRand() - 0.5) * 44.0
-        const kz = -34.0 + seededRand() * 56.0
-        // Keep immediate underwater camera corridor (0, 19.5) unobstructed
-        if (Math.hypot(kx, kz - 19.5) < 5.5) continue
+      const maxKelp = mobile ? 75 : 135
+      for (let i = 0; i < 1800 && kelpMatrices.length < maxKelp; i += 1) {
+        const kx = (seededRand() - 0.5) * 46.0
+        const kz = -34.0 + seededRand() * 54.0
+        // Keep the entire foreground camera lens & central open sightline completely clear of close kelp blades!
+        if (Math.hypot(kx, kz - 19.5) < 11.2) continue
+        if (Math.abs(kx) < 6.8 && kz > -2.0) continue
         const ky = getTerrainHeight(kx, kz)
         if (ky > -3.4) continue
         kDummy.position.set(kx, ky - 0.25, kz)
         kDummy.rotation.set(0, seededRand() * Math.PI * 2, 0)
-        const ks = 0.75 + seededRand() * 0.95
-        kDummy.scale.set(ks, ks * (0.75 + seededRand() * 0.65), ks)
+        const ks = 0.72 + seededRand() * 0.78
+        kDummy.scale.set(ks, ks * (0.72 + seededRand() * 0.55), ks)
         kDummy.updateMatrix()
         kelpMatrices.push(kDummy.matrix.clone())
         kelpPhases.push(seededRand() * Math.PI * 2)
@@ -4503,7 +4505,7 @@
       for (let i = 0; i < 600 && uwRockMatrices.length < maxUwRocks; i += 1) {
         const rx = (seededRand() - 0.5) * 42.0
         const rz = -32.0 + seededRand() * 52.0
-        if (Math.hypot(rx, rz - 19.5) < 5.8) continue
+        if (Math.hypot(rx, rz - 19.5) < 9.5) continue
         const ry = getTerrainHeight(rx, rz)
         if (ry > -4.2) continue
         uwRockDummy.position.set(rx, ry - 0.18, rz)

@@ -665,7 +665,7 @@
     const elevStr = formatElevation(state.altitude)
     const realmTag = realm.id === 'shore'
       ? (meta.label + ' · ' + meta.desc)
-      : (realm.label + ' · ' + realm.desc + ' ' + elevStr)
+      : (realm.id === 'space' ? (realm.label + ' · ' + realm.desc) : (realm.label + ' · ' + realm.desc + ' ' + elevStr))
     metaEl.textContent = [
       state.city,
       state.solarTerm,
